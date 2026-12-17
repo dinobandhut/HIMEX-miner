@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -62,6 +66,8 @@ import com.example.model.ChainProbeResult
 import com.example.model.ChainProfile
 import com.example.model.ChainProtocol
 import com.example.model.HashAlgorithm
+import com.example.model.MinerStats
+import com.example.model.WalletAddressKind
 import com.example.ui.theme.AlertCoral
 import com.example.ui.theme.HimexCyan
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -81,12 +87,15 @@ fun WalletSetupDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Boolean
 ) {
-    var input by remember(initialAddress) { mutableStateOf(initialAddress) }
+    var input by remember(initialAddress, activeChain.id) { mutableStateOf(initialAddress) }
     var errorText by remember { mutableStateOf<String?>(null) }
     val clipboard = LocalClipboardManager.current
 
-    val isEvmChain = activeChain.protocol == ChainProtocol.HIMEX_POOL_V1 ||
-        activeChain.protocol == ChainProtocol.EVM_GETWORK_RPC
+    val placeholderText = when (activeChain.walletKind) {
+        WalletAddressKind.EVM_0X -> "0x0000...0000"
+        WalletAddressKind.BTC_BECH32_OR_BASE58 -> "bc1q..."
+        WalletAddressKind.COIN_SPECIFIC -> "Your ${activeChain.symbol} address..."
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -97,11 +106,7 @@ fun WalletSetupDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = if (isEvmChain) {
-                        "Enter your 42-character EVM wallet address (0x...) to receive real ${activeChain.symbol} mining rewards."
-                    } else {
-                        "Enter your real ${activeChain.symbol} payout wallet address (0x... EVM, 4.../8... Monero, or pool payout address)."
-                    },
+                    text = "Enter your real ${activeChain.name} payout address (${activeChain.walletKind.hint}) to receive mined ${activeChain.symbol}.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary
                 )
@@ -111,8 +116,8 @@ fun WalletSetupDialog(
                         input = it.trim()
                         errorText = null
                     },
-                    label = { Text("Payout Wallet Address") },
-                    placeholder = { Text(if (isEvmChain) "0x0000...0000" else "Wallet address...") },
+                    label = { Text("${activeChain.symbol} Payout Address") },
+                    placeholder = { Text(placeholderText) },
                     singleLine = true,
                     isError = errorText != null,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
@@ -143,11 +148,7 @@ fun WalletSetupDialog(
             Button(
                 onClick = {
                     if (!onSave(input)) {
-                        errorText = if (isEvmChain) {
-                            "Must be a valid 0x address (42 hex characters)."
-                        } else {
-                            "Enter a valid payout wallet address (min 16 characters, no spaces)."
-                        }
+                        errorText = "Must be a valid ${activeChain.walletKind.hint}."
                     }
                 },
                 modifier = Modifier.testTag("wallet_dialog_save_button")
@@ -251,6 +252,84 @@ fun ClaimRewardDialog(
 }
 
 @Composable
+fun PoolPayoutDialog(
+    chain: ChainProfile,
+    walletAddress: String,
+    stats: MinerStats,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val trackerUrl = remember(chain, walletAddress) {
+        val base = chain.payoutDashboardUrl.trim()
+        when {
+            base.endsWith("address=") -> "$base$walletAddress"
+            base.isNotBlank() -> base
+            else -> chain.explorerUrl
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ObsidianSurface,
+        title = {
+            Text("${chain.symbol} Pool Payouts", style = MaterialTheme.typography.titleLarge)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Stratum pools automatically send ${chain.symbol} payouts to your wallet once minimum pool threshold is reached (coin flag: ${chain.stratumPassword}).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+                Surface(color = ObsidianSurfaceHigh, shape = RoundedCornerShape(12.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Unpaid / Pending", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                            Text("${stats.pendingReward} ${chain.symbol}", fontFamily = JetBrainsMonoFontFamily, color = RewardAmber)
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Confirmed Balance", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                            Text("${stats.walletBalance} ${chain.symbol}", fontFamily = JetBrainsMonoFontFamily, color = HimexCyan)
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Total Paid", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                            Text("${stats.totalClaimed} ${chain.symbol}", fontFamily = JetBrainsMonoFontFamily, color = MiningEmerald)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (trackerUrl.isNotBlank()) {
+                Button(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trackerUrl)))
+                        }
+                    }
+                ) {
+                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Pool Tracker")
+                }
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onRefresh) { Text("Refresh") }
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        }
+    )
+}
+
+@Composable
 fun EditChainEndpointDialog(
     chain: ChainProfile,
     onDismiss: () -> Unit,
@@ -267,7 +346,7 @@ fun EditChainEndpointDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Set a Stratum v1 TCP pool (stratum+tcp://host:port) or eth_getWork / HIMEX Pool v1 endpoint to receive real mining payouts.",
+                    text = "Set a Stratum v1 TCP pool (stratum+tcp://host:port) or eth_getWork / HIMEX Pool v1 endpoint.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary
                 )
@@ -288,9 +367,8 @@ fun EditChainEndpointDialog(
                     ChainProtocol.entries.forEach { p ->
                         val shortLabel = when (p) {
                             ChainProtocol.HIMEX_POOL_V1 -> "HIMEX API"
-                            ChainProtocol.EVM_GETWORK_RPC -> "EVM RPC"
-                            ChainProtocol.MONERO_DAEMON_RPC -> "Monero RPC"
                             ChainProtocol.STRATUM_V1_TCP -> "Stratum TCP"
+                            ChainProtocol.EVM_GETWORK_RPC -> "EVM getWork"
                         }
                         FilterChip(
                             selected = protocol == p,
@@ -341,6 +419,7 @@ fun AddCustomChainDialog(
         symbol: String,
         endpointUrl: String,
         explorerUrl: String,
+        stratumPassword: String,
         protocol: ChainProtocol,
         algorithm: HashAlgorithm,
         accentHex: Long,
@@ -352,8 +431,9 @@ fun AddCustomChainDialog(
     var symbol by remember { mutableStateOf("") }
     var endpointUrl by remember { mutableStateOf("") }
     var explorerUrl by remember { mutableStateOf("") }
+    var stratumPassword by remember { mutableStateOf("x") }
     var protocol by remember { mutableStateOf(ChainProtocol.STRATUM_V1_TCP) }
-    var algorithm by remember { mutableStateOf(HashAlgorithm.KECCAK_256) }
+    var algorithm by remember { mutableStateOf(HashAlgorithm.DOUBLE_SHA256) }
     var selectedAccent by remember { mutableLongStateOf(0xFF00E5FF) }
     var switchImmediately by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -363,7 +443,7 @@ fun AddCustomChainDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = ObsidianSurface,
-        title = { Text("Add Blockchain Network", style = MaterialTheme.typography.titleLarge) },
+        title = { Text("Add Mineable Pool / Chain", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(
                 modifier = Modifier
@@ -374,8 +454,8 @@ fun AddCustomChainDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it; errorMsg = null },
-                    label = { Text("Chain Name") },
-                    placeholder = { Text("e.g. BNB Stratum Pool / Custom PoW") },
+                    label = { Text("Chain / Pool Name") },
+                    placeholder = { Text("e.g. Custom SHA-256 Pool") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -393,7 +473,7 @@ fun AddCustomChainDialog(
                         value = symbol,
                         onValueChange = { symbol = it.uppercase().take(10); errorMsg = null },
                         label = { Text("Symbol") },
-                        placeholder = { Text("BNB") },
+                        placeholder = { Text("COIN") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -410,6 +490,16 @@ fun AddCustomChainDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (protocol == ChainProtocol.STRATUM_V1_TCP) {
+                    OutlinedTextField(
+                        value = stratumPassword,
+                        onValueChange = { stratumPassword = it.trim() },
+                        label = { Text("Stratum Password / Coin Flag") },
+                        placeholder = { Text("x or c=BNB") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 OutlinedTextField(
                     value = explorerUrl,
                     onValueChange = { explorerUrl = it.trim() },
@@ -426,9 +516,8 @@ fun AddCustomChainDialog(
                     ChainProtocol.entries.forEach { p ->
                         val shortLabel = when (p) {
                             ChainProtocol.HIMEX_POOL_V1 -> "HIMEX API"
-                            ChainProtocol.EVM_GETWORK_RPC -> "EVM RPC"
-                            ChainProtocol.MONERO_DAEMON_RPC -> "Monero RPC"
                             ChainProtocol.STRATUM_V1_TCP -> "Stratum TCP"
+                            ChainProtocol.EVM_GETWORK_RPC -> "EVM getWork"
                         }
                         FilterChip(
                             selected = protocol == p,
@@ -489,7 +578,7 @@ fun AddCustomChainDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val cid = chainIdText.toLongOrNull()
+                    val cid = chainIdText.toLongOrNull() ?: 0L
                     val validEndpoint = if (protocol == ChainProtocol.STRATUM_V1_TCP) {
                         endpointUrl.contains(":") && endpointUrl.length >= 5
                     } else {
@@ -497,7 +586,6 @@ fun AddCustomChainDialog(
                     }
                     when {
                         name.isBlank() -> errorMsg = "Enter a chain name."
-                        cid == null || cid <= 0 -> errorMsg = "Enter a valid numeric Chain ID."
                         symbol.isBlank() -> errorMsg = "Enter native coin symbol."
                         !validEndpoint -> errorMsg = if (protocol == ChainProtocol.STRATUM_V1_TCP) {
                             "Stratum endpoint must be host:port or stratum+tcp://host:port"
@@ -511,6 +599,7 @@ fun AddCustomChainDialog(
                                 symbol,
                                 endpointUrl,
                                 explorerUrl,
+                                stratumPassword,
                                 protocol,
                                 algorithm,
                                 selectedAccent,
@@ -559,7 +648,7 @@ fun QuickChainSwitcherSheet(
                 Column {
                     Text("Switch Mining Network", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "HIMEX Smart Chain (810161) is pinned as compulsory native chain",
+                        "Only real PoW-mineable & payout-ready networks are listed",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
@@ -634,7 +723,7 @@ fun QuickChainSwitcherSheet(
                                         }
                                     }
                                     Text(
-                                        text = "ID ${chain.chainId} • ${chain.algorithm.label}" +
+                                        text = "${chain.algorithm.label} • ${chain.protocol.label}" +
                                             if (probe != null) " • ${probe.latencyMs}ms" else "",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = TextSecondary
@@ -670,7 +759,7 @@ fun QuickChainSwitcherSheet(
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Add Custom Blockchain Network")
+                Text("Add Custom Stratum / PoW Chain")
             }
         }
     }

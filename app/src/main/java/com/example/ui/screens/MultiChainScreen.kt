@@ -59,7 +59,6 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceHigh
-import com.example.ui.theme.RewardAmber
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -94,9 +93,9 @@ fun MultiChainScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Multi-Chain Nodes", style = MaterialTheme.typography.headlineMedium)
+                        Text("Mineable Chains", style = MaterialTheme.typography.headlineMedium)
                         Text(
-                            "Switch chains, configure Stratum pools / RPCs for real payouts, or add custom networks",
+                            "Verified real PoW networks with direct claiming or pool auto-payouts",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary
                         )
@@ -147,7 +146,7 @@ fun MultiChainScreen(
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Add Custom Blockchain / Stratum Pool", style = MaterialTheme.typography.labelLarge)
+                    Text("Add Custom Stratum / PoW Chain", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -166,8 +165,6 @@ private fun ChainProfileCard(
     onDelete: () -> Unit
 ) {
     val accent = Color(chain.accentHex)
-    val isRealPayoutMode = chain.protocol == ChainProtocol.HIMEX_POOL_V1 ||
-        chain.protocol == ChainProtocol.STRATUM_V1_TCP
 
     Card(
         shape = RoundedCornerShape(18.dp),
@@ -245,7 +242,8 @@ private fun ChainProfileCard(
                             }
                         }
                         Text(
-                            text = "Chain ID: ${chain.chainId} • ${chain.symbol} • ${chain.algorithm.label}",
+                            text = "${chain.symbol} • ${chain.algorithm.label}" +
+                                if (chain.chainId > 0L) " • ID ${chain.chainId}" else "",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary
                         )
@@ -295,9 +293,13 @@ private fun ChainProfileCard(
                         color = accent
                     )
                     Text(
-                        text = if (isRealPayoutMode) "REAL PAYOUT" else "RPC SYNC / POOL READY",
+                        text = if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) {
+                            "CLAIMABLE ON-CHAIN"
+                        } else {
+                            "REAL POOL PAYOUT"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isRealPayoutMode) MiningEmerald else RewardAmber
+                        color = MiningEmerald
                     )
                 }
                 Text(

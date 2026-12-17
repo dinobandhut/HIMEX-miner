@@ -254,11 +254,22 @@ object Keccak256 {
         return trimmed.all { it.isLetterOrDigit() }
     }
 
+    fun isValidBitcoinAddress(address: String): Boolean {
+        val trimmed = address.trim()
+        if (trimmed.startsWith("bc1", ignoreCase = true) && trimmed.length in 42..62) {
+            return trimmed.all { it.isLetterOrDigit() }
+        }
+        if ((trimmed.startsWith("1") || trimmed.startsWith("3")) && trimmed.length in 26..35) {
+            return trimmed.all { it.isLetterOrDigit() }
+        }
+        return false
+    }
+
     fun isValidWalletAddress(address: String, allowAnyNonBlank: Boolean = false): Boolean {
         val trimmed = address.trim()
         if (trimmed.isBlank()) return false
-        if (isValidEvmAddress(trimmed) || isValidMoneroAddress(trimmed)) return true
-        return allowAnyNonBlank && trimmed.length >= 16 && !trimmed.contains(' ')
+        if (isValidEvmAddress(trimmed) || isValidMoneroAddress(trimmed) || isValidBitcoinAddress(trimmed)) return true
+        return allowAnyNonBlank && trimmed.length >= 20 && !trimmed.contains(' ')
     }
 
     fun addressTo20Bytes(address: String): ByteArray {

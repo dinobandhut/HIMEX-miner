@@ -42,7 +42,6 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Verified
-import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -103,7 +102,7 @@ fun NodeConsoleScreen(
     onOpenChainSwitcher: () -> Unit,
     onOpenWalletDialog: () -> Unit,
     onOpenClaimDialog: () -> Unit,
-    onOpenEditChainEndpoint: () -> Unit,
+    onOpenPoolPayoutDialog: () -> Unit,
     onRefreshStats: () -> Unit,
     onThreadCountChange: (Int) -> Unit,
     onClaimModeChange: (ClaimMode) -> Unit,
@@ -112,13 +111,10 @@ fun NodeConsoleScreen(
 ) {
     val context = LocalContext.current
     val chain = state.activeChain
+    val walletAddr = state.activeWalletAddress
     val telemetry = state.telemetry
     val accent = Color(chain.accentHex)
-    val hasValidWallet = NodeMiningEngine.isWalletValidForChain(state.settings.beneficiaryAddress, chain)
-
-    val hasRealPayoutProtocol = chain.protocol == ChainProtocol.HIMEX_POOL_V1 ||
-        chain.protocol == ChainProtocol.STRATUM_V1_TCP ||
-        telemetry.minerContract == "RPC eth_getWork"
+    val hasValidWallet = NodeMiningEngine.isWalletValidForChain(walletAddr, chain)
 
     val statusColor by animateColorAsState(
         targetValue = when (telemetry.status) {
@@ -176,7 +172,6 @@ fun NodeConsoleScreen(
                             .padding(18.dp)
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            // Top Status Row + Chain Switch Action
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -219,7 +214,7 @@ fun NodeConsoleScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = "${chain.symbol} • ${chain.chainId}",
+                                            text = if (chain.chainId > 0L) "${chain.symbol} • ${chain.chainId}" else chain.symbol,
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                             color = accent
                                         )
@@ -233,65 +228,37 @@ fun NodeConsoleScreen(
                                 }
                             }
 
-                            // Real Reward Payout Readiness Banner
-                            if (hasRealPayoutProtocol) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MiningEmeraldContainer.copy(alpha = 0.7f))
-                                        .border(1.dp, MiningEmerald.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Verified,
-                                        contentDescription = null,
-                                        tint = MiningEmerald,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) {
-                                            "Real on-chain HMX payouts active via ${chain.protocol.label}"
-                                        } else {
-                                            "Real pool share submission active via ${chain.protocol.label}"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MiningEmerald
-                                    )
-                                }
-                            } else {
-                                Surface(
-                                    onClick = onOpenEditChainEndpoint,
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = RewardAmberContainer.copy(alpha = 0.65f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(1.dp, RewardAmber.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.WarningAmber,
-                                            contentDescription = null,
-                                            tint = RewardAmber,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = "Public RPC is read-only. Tap to set a Stratum Pool or eth_getWork node for real ${chain.symbol} payouts.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = RewardAmber,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
+                            // Verified Real Mining & Claim Readiness Banner
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MiningEmeraldContainer.copy(alpha = 0.7f))
+                                    .border(1.dp, MiningEmerald.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Verified,
+                                    contentDescription = null,
+                                    tint = MiningEmerald,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = when (chain.protocol) {
+                                        ChainProtocol.HIMEX_POOL_V1 ->
+                                            "Real ${chain.symbol} PoW & direct on-chain /mining/claim active"
+                                        ChainProtocol.STRATUM_V1_TCP ->
+                                            "Real ${chain.algorithm.label} Stratum pool (${chain.stratumPassword}) • Auto-payout to wallet"
+                                        ChainProtocol.EVM_GETWORK_RPC ->
+                                            "Real EVM eth_getWork PoW node active"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MiningEmerald
+                                )
                             }
 
-                            // Giant Hashrate Readout
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     text = "${chain.name} (${chain.algorithm.label})",
@@ -323,14 +290,12 @@ fun NodeConsoleScreen(
                                 }
                             }
 
-                            // Live Hashrate Sparkline Chart
                             HashrateChart(
                                 samples = telemetry.hashrateHistory,
                                 accentColor = accent,
                                 isRunning = telemetry.isRunning
                             )
 
-                            // Per-thread telemetry strip when mining
                             if (telemetry.threadHashratesHs.isNotEmpty()) {
                                 PerThreadLoadStrip(
                                     threadHashratesHs = telemetry.threadHashratesHs,
@@ -338,7 +303,6 @@ fun NodeConsoleScreen(
                                 )
                             }
 
-                            // Key Metrics Grid (Epoch/Block, Reward, Shares, Uptime)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -365,7 +329,6 @@ fun NodeConsoleScreen(
                                 )
                             }
 
-                            // Start / Stop Node CTA
                             Button(
                                 onClick = onToggleMining,
                                 shape = RoundedCornerShape(14.dp),
@@ -405,7 +368,7 @@ fun NodeConsoleScreen(
                 }
             }
 
-            // 2. Rewards & Beneficiary Wallet Card
+            // 2. Rewards & Payout Wallet Card
             item {
                 Card(
                     shape = RoundedCornerShape(20.dp),
@@ -443,12 +406,12 @@ fun NodeConsoleScreen(
                                     )
                                 }
                                 Column {
-                                    Text("Beneficiary & Real Rewards", style = MaterialTheme.typography.titleMedium)
+                                    Text("${chain.symbol} Payout & Claim", style = MaterialTheme.typography.titleMedium)
                                     Text(
                                         text = if (hasValidWallet) {
-                                            "${state.settings.beneficiaryAddress.take(10)}...${state.settings.beneficiaryAddress.takeLast(8)}"
+                                            "${walletAddr.take(10)}...${walletAddr.takeLast(8)}"
                                         } else {
-                                            "No payout wallet address configured"
+                                            "Configure ${chain.walletKind.hint}"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (hasValidWallet) accent else RewardAmber,
@@ -477,7 +440,7 @@ fun NodeConsoleScreen(
                                 ) {
                                     Icon(
                                         Icons.Default.Edit,
-                                        contentDescription = "Edit beneficiary wallet",
+                                        contentDescription = "Edit payout wallet",
                                         tint = accent,
                                         modifier = Modifier.size(20.dp)
                                     )
@@ -496,7 +459,7 @@ fun NodeConsoleScreen(
                             ) {
                                 Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Configure Payout Wallet Address")
+                                Text("Set ${chain.symbol} Payout Wallet")
                             }
                         } else {
                             Row(
@@ -504,21 +467,21 @@ fun NodeConsoleScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 BalanceTile(
-                                    title = "PENDING",
+                                    title = if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) "PENDING" else "UNPAID",
                                     amount = state.stats.pendingReward,
                                     symbol = chain.symbol,
                                     color = RewardAmber,
                                     modifier = Modifier.weight(1f)
                                 )
                                 BalanceTile(
-                                    title = "CLAIMED",
+                                    title = if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) "CLAIMED" else "PAID",
                                     amount = state.stats.totalClaimed,
                                     symbol = chain.symbol,
                                     color = MiningEmerald,
                                     modifier = Modifier.weight(1f)
                                 )
                                 BalanceTile(
-                                    title = "WALLET",
+                                    title = if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) "WALLET" else "BALANCE",
                                     amount = state.stats.walletBalance,
                                     symbol = chain.symbol,
                                     color = accent,
@@ -538,30 +501,40 @@ fun NodeConsoleScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) {
-                                    Button(
-                                        onClick = onOpenClaimDialog,
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = RewardAmberContainer,
-                                            contentColor = RewardAmber
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .border(1.dp, RewardAmber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                            .testTag("claim_rewards_button")
-                                    ) {
-                                        Icon(Icons.Default.Redeem, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Claim ${chain.symbol}")
-                                    }
+                                Button(
+                                    onClick = {
+                                        if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) {
+                                            onOpenClaimDialog()
+                                        } else {
+                                            onOpenPoolPayoutDialog()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = RewardAmberContainer,
+                                        contentColor = RewardAmber
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .border(1.dp, RewardAmber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                        .testTag("claim_rewards_button")
+                                ) {
+                                    Icon(Icons.Default.Redeem, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) {
+                                            "Claim ${chain.symbol}"
+                                        } else {
+                                            "Pool Payouts"
+                                        }
+                                    )
                                 }
 
                                 if (chain.explorerUrl.isNotBlank()) {
                                     OutlinedButton(
                                         onClick = {
-                                            val url = "${chain.explorerUrl.trimEnd('/')}/address/${state.settings.beneficiaryAddress}"
+                                            val url = "${chain.explorerUrl.trimEnd('/')}/address/$walletAddr"
                                             runCatching {
                                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                             }

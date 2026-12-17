@@ -64,6 +64,7 @@ import com.example.model.ChainProfile
 import com.example.ui.components.AddCustomChainDialog
 import com.example.ui.components.ClaimRewardDialog
 import com.example.ui.components.EditChainEndpointDialog
+import com.example.ui.components.PoolPayoutDialog
 import com.example.ui.components.QuickChainSwitcherSheet
 import com.example.ui.components.WalletSetupDialog
 import com.example.ui.screens.MultiChainScreen
@@ -112,6 +113,7 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
     var showChainSwitcher by rememberSaveable { mutableStateOf(false) }
     var showWalletDialog by rememberSaveable { mutableStateOf(false) }
     var showClaimDialog by rememberSaveable { mutableStateOf(false) }
+    var showPoolPayoutDialog by rememberSaveable { mutableStateOf(false) }
     var showAddChainDialog by rememberSaveable { mutableStateOf(false) }
     var chainToEditEndpoint by remember { mutableStateOf<ChainProfile?>(null) }
 
@@ -190,7 +192,11 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "${state.activeChain.symbol} • ${state.activeChain.chainId}",
+                                    text = if (state.activeChain.chainId > 0L) {
+                                        "${state.activeChain.symbol} • ${state.activeChain.chainId}"
+                                    } else {
+                                        state.activeChain.symbol
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = accent
                                 )
@@ -282,11 +288,7 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
                             onOpenChainSwitcher = { showChainSwitcher = true },
                             onOpenWalletDialog = { showWalletDialog = true },
                             onOpenClaimDialog = { showClaimDialog = true },
-                            onOpenEditChainEndpoint = {
-                                if (!state.activeChain.isCompulsoryNative) {
-                                    chainToEditEndpoint = state.activeChain
-                                }
-                            },
+                            onOpenPoolPayoutDialog = { showPoolPayoutDialog = true },
                             onRefreshStats = { viewModel.refreshStats() },
                             onThreadCountChange = { viewModel.setThreadCount(it) },
                             onClaimModeChange = { viewModel.setClaimMode(it) },
@@ -332,7 +334,7 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
 
     if (showWalletDialog) {
         WalletSetupDialog(
-            initialAddress = state.settings.beneficiaryAddress,
+            initialAddress = state.activeWalletAddress,
             activeChain = state.activeChain,
             onDismiss = { showWalletDialog = false },
             onSave = { addr ->
@@ -353,6 +355,16 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
         )
     }
 
+    if (showPoolPayoutDialog) {
+        PoolPayoutDialog(
+            chain = state.activeChain,
+            walletAddress = state.activeWalletAddress,
+            stats = state.stats,
+            onRefresh = { viewModel.refreshStats() },
+            onDismiss = { showPoolPayoutDialog = false }
+        )
+    }
+
     chainToEditEndpoint?.let { targetChain ->
         EditChainEndpointDialog(
             chain = targetChain,
@@ -367,13 +379,14 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
     if (showAddChainDialog) {
         AddCustomChainDialog(
             onDismiss = { showAddChainDialog = false },
-            onAdd = { name, chainId, symbol, endpointUrl, explorerUrl, protocol, algo, accentHex, switchNow ->
+            onAdd = { name, chainId, symbol, endpointUrl, explorerUrl, stratumPassword, protocol, algo, accentHex, switchNow ->
                 viewModel.addCustomChain(
                     name = name,
                     chainId = chainId,
                     symbol = symbol,
                     endpointUrl = endpointUrl,
                     explorerUrl = explorerUrl,
+                    stratumPassword = stratumPassword,
                     protocol = protocol,
                     algorithm = algo,
                     accentHex = accentHex,

@@ -13,6 +13,7 @@ import com.example.model.MinerStats
 import com.example.model.MiningStatus
 import com.example.model.MiningTelemetryState
 import com.example.model.NodeLogEntry
+import com.example.model.WalletAddressKind
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,12 +53,11 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
 /**
- * Multi-chain mobile PoW node mining engine.
- * Implements:
- * 1. Exact HIMEX Smart Chain (Chain ID 810161) Mobile Node Miner protocol with stale-epoch protection & auto-claim threshold
- * 2. EVM JSON-RPC (eth_getWork / eth_submitWork / block header sync)
- * 3. Monero Daemon JSON-RPC (get_last_block_header)
- * 4. Stratum v1 TCP Pool Mining (mining.subscribe / mining.authorize / mining.notify / mining.submit)
+ * Real multi-chain mobile PoW node mining engine.
+ * Supports only real mineable & payout-ready networks:
+ * 1. HIMEX Smart Chain (810161) via HIMEX Pool API v1 (/mining/config, 84-byte Keccak-256 PoW, /mining/submit, /mining/claim)
+ * 2. Stratum v1 TCP Mining Pools (Double SHA-256 / Keccak-256) with live pool stats & payouts
+ * 3. Custom EVM JSON-RPC eth_getWork / eth_submitWork nodes
  */
 object NodeMiningEngine {
 
@@ -125,7 +125,7 @@ object NodeMiningEngine {
         appendLog(
             chain.symbol,
             LogLevel.INFO,
-            "Switched active node chain to ${chain.name} (Chain ID ${chain.chainId}, ${chain.protocol.label})"
+            "Switched active node chain to ${chain.name} (${chain.protocol.label})"
         )
         if (isWalletValidForChain(beneficiaryAddress, chain)) {
             refreshStatsAsync(chain, beneficiaryAddress)
@@ -136,11 +136,11 @@ object NodeMiningEngine {
     }
 
     fun isWalletValidForChain(address: String, chain: ChainProfile): Boolean {
-        return when (chain.protocol) {
-            ChainProtocol.HIMEX_POOL_V1,
-            ChainProtocol.EVM_GETWORK_RPC -> Keccak256.isValidEvmAddress(address.trim())
-            ChainProtocol.MONERO_DAEMON_RPC,
-            ChainProtocol.STRATUM_V1_TCP -> Keccak256.isValidWalletAddress(address.trim(), allowAnyNonBlank = true)
+        val trimmed = address.trim()
+        return when (chain.walletKind) {
+            WalletAddressKind.EVM_0X -> Keccak256.isValidEvmAddress(trimmed)
+            WalletAddressKind.BTC_BECH32_OR_BASE58 -> Keccak256.isValidBitcoinAddress(trimmed)
+            WalletAddressKind.COIN_SPECIFIC -> Keccak256.isValidWalletAddress(trimmed, allowAnyNonBlank = true)
         }
     }
 
@@ -155,12 +155,7 @@ object NodeMiningEngine {
         if (running) return
         val cleanAddress = beneficiaryAddress.trim()
         if (!isWalletValidForChain(cleanAddress, chain)) {
-            val expected = if (chain.protocol == ChainProtocol.HIMEX_POOL_V1 || chain.protocol == ChainProtocol.EVM_GETWORK_RPC) {
-                "42-char 0x EVM address"
-            } else {
-                "valid ${chain.symbol} payout address"
-            }
-            appendLog(chain.symbol, LogLevel.ERROR, "Invalid payout wallet. Configure a $expected first.")
+            appendLog(chain.symbol, LogLevel.ERROR, "Invalid payout wallet. Configure a ${chain.walletKind.hint} first.")
             _telemetry.update { it.copy(status = MiningStatus.ERROR) }
             return
         }
@@ -182,7 +177,7 @@ object NodeMiningEngine {
         appendLog(
             chain.symbol,
             LogLevel.INFO,
-            "Starting ${chain.name} (ID ${chain.chainId}) node miner with $safeThreads threads | Mode: ${claimMode.wireValue}"
+            "Starting ${chain.name} (${chain.symbol}) node miner with $safeThreads threads | Algorithm: ${chain.algorithm.label}"
         )
 
         startTelemetryTicker(safeThreads)
@@ -198,9 +193,8 @@ object NodeMiningEngine {
                             claimMode = claimMode,
                             autoClaimThresholdHmx = autoClaimThresholdHmx
                         )
-                        ChainProtocol.EVM_GETWORK_RPC -> runEvmRpcMiningCycle(chain, cleanAddress, safeThreads)
-                        ChainProtocol.MONERO_DAEMON_RPC -> runMoneroMiningCycle(chain, cleanAddress, safeThreads)
                         ChainProtocol.STRATUM_V1_TCP -> runStratumV1Cycle(chain, cleanAddress, workerName, safeThreads)
+                        ChainProtocol.EVM_GETWORK_RPC -> runEvmGetWorkCycle(chain, cleanAddress, safeThreads)
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     break
@@ -341,7 +335,7 @@ object NodeMiningEngine {
             )
         }
 
-        // Poll fresh epoch config every 15s if not solved yet so we never waste hashes on a stale challenge
+        // Refresh epoch every 15s to prevent mining on stale challenges
         val winnerNonce = mineParallel84(
             challengeHex = challengeHex,
             hashAddress = hashTargetAddress,
@@ -374,7 +368,6 @@ object NodeMiningEngine {
                 )
                 refreshStatsAsync(chain, beneficiaryAddress)
 
-                // Check Auto-Claim Threshold
                 val thresholdDec = autoClaimThresholdHmx.toBigDecimalOrNull()
                 val pendingDec = pendingStr.toBigDecimalOrNull()
                 if (thresholdDec != null && thresholdDec > BigDecimal.ZERO &&
@@ -401,7 +394,7 @@ object NodeMiningEngine {
         }
     }
 
-    private suspend fun runEvmRpcMiningCycle(
+    private suspend fun runEvmGetWorkCycle(
         chain: ChainProfile,
         beneficiaryAddress: String,
         threads: Int
@@ -414,186 +407,69 @@ object NodeMiningEngine {
         val latency = System.currentTimeMillis() - t0
 
         val workArray = workResponse.optJSONArray("result")
-        if (workArray != null && workArray.length() >= 3) {
-            val headerHex = workArray.getString(0)
-            val targetHex = workArray.getString(2)
-            val target = BigInteger(targetHex.removePrefix("0x"), 16)
-
-            val blockRes = withContext(Dispatchers.IO) {
-                postJsonRpc(rpcUrl, "eth_blockNumber", JSONArray())
-            }
-            val blockNumHex = blockRes.optString("result", "0x0")
-            val blockNum = runCatching { BigInteger(blockNumHex.removePrefix("0x"), 16).toString() }.getOrDefault("--")
-
-            _telemetry.update {
-                it.copy(
-                    status = MiningStatus.MINING,
-                    activeEpochOrBlock = "Block #$blockNum",
-                    currentBlockReward = "PoW Native",
-                    targetDifficultyHex = targetHex.take(14) + "...",
-                    minerContract = "RPC eth_getWork",
-                    relayerEnabled = false,
-                    latencyMs = latency
-                )
-            }
-            appendLog(chain.symbol, LogLevel.INFO, "Mining ${chain.name} Block #$blockNum via eth_getWork | RTT ${latency}ms")
-
-            val winnerNonce = mineParallel84(
-                challengeHex = headerHex,
-                hashAddress = beneficiaryAddress,
-                target = target,
-                threads = threads,
-                algorithm = chain.algorithm,
-                maxDurationMs = 15_000L
-            )
-            if (winnerNonce != null && running) {
-                _telemetry.update { it.copy(sharesFound = it.sharesFound + 1) }
-                val nonceHex = "0x" + winnerNonce.toString(16).padStart(16, '0').takeLast(16)
-                val params = JSONArray().put(nonceHex).put(headerHex).put(headerHex)
-                val submitRes = withContext(Dispatchers.IO) {
-                    postJsonRpc(rpcUrl, "eth_submitWork", params)
-                }
-                if (submitRes.optBoolean("result", false)) {
-                    _telemetry.update { it.copy(sharesAccepted = it.sharesAccepted + 1) }
-                    appendLog(chain.symbol, LogLevel.SUCCESS, "eth_submitWork accepted! Nonce $nonceHex")
-                    refreshStatsAsync(chain, beneficiaryAddress)
-                } else {
-                    _telemetry.update { it.copy(sharesRejected = it.sharesRejected + 1) }
-                    val err = submitRes.optJSONObject("error")?.optString("message") ?: "Rejected"
-                    appendLog(chain.symbol, LogLevel.WARN, "eth_submitWork: $err")
-                }
-            }
-        } else {
-            val blockObjRes = withContext(Dispatchers.IO) {
-                postJsonRpc(
-                    rpcUrl,
-                    "eth_getBlockByNumber",
-                    JSONArray().put("latest").put(false)
-                )
-            }
-            val blockResult = blockObjRes.optJSONObject("result")
-            if (blockResult == null) {
-                val err = blockObjRes.optJSONObject("error")?.optString("message")
-                    ?: workResponse.optJSONObject("error")?.optString("message")
-                    ?: "RPC unreachable"
-                _telemetry.update { it.copy(status = MiningStatus.ERROR, latencyMs = latency) }
-                appendLog(chain.symbol, LogLevel.ERROR, "RPC error: $err")
-                delay(5_000)
-                return
-            }
-
-            val blockHash = blockResult.optString("hash", "0x" + "0".repeat(64))
-            val blockNumHex = blockResult.optString("number", "0x0")
-            val blockNum = runCatching { BigInteger(blockNumHex.removePrefix("0x"), 16).toString() }.getOrDefault("--")
-            val diffHex = blockResult.optString("difficulty", "0x1")
-            val shareTarget = BigInteger("00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", 16)
-
-            _telemetry.update {
-                it.copy(
-                    status = MiningStatus.MINING,
-                    activeEpochOrBlock = "Block #$blockNum",
-                    currentBlockReward = "Read-Only RPC",
-                    targetDifficultyHex = diffHex.take(14),
-                    minerContract = "No eth_getWork (Add Pool)",
-                    relayerEnabled = false,
-                    latencyMs = latency
-                )
-            }
-            appendLog(
-                chain.symbol,
-                LogLevel.WARN,
-                "${chain.name} Block #$blockNum synced (${latency}ms). Public RPC is read-only; edit endpoint to an eth_getWork node or Stratum pool for real ${chain.symbol} payouts."
-            )
-            refreshStatsAsync(chain, beneficiaryAddress)
-
-            val shareNonce = mineParallel84(
-                challengeHex = blockHash,
-                hashAddress = beneficiaryAddress,
-                target = shareTarget,
-                threads = threads,
-                algorithm = chain.algorithm,
-                maxDurationMs = 15_000L
-            )
-            if (shareNonce != null && running) {
-                _telemetry.update { it.copy(sharesFound = it.sharesFound + 1) }
-                appendLog(
-                    chain.symbol,
-                    LogLevel.INFO,
-                    "Local PoW hash matched on Block #$blockNum (nonce=$shareNonce)."
-                )
-            }
-        }
-    }
-
-    private suspend fun runMoneroMiningCycle(
-        chain: ChainProfile,
-        beneficiaryAddress: String,
-        threads: Int
-    ) {
-        val rpcUrl = chain.endpointUrl.trim()
-        val t0 = System.currentTimeMillis()
-        val headerRes = withContext(Dispatchers.IO) {
-            postJsonRpcObjectParams(rpcUrl, "get_last_block_header", JSONObject())
-        }
-        val latency = System.currentTimeMillis() - t0
-        val header = headerRes.optJSONObject("result")?.optJSONObject("block_header")
-        if (header == null) {
-            val err = headerRes.optJSONObject("error")?.optString("message") ?: "Monero RPC unreachable"
+        if (workArray == null || workArray.length() < 3) {
+            val err = workResponse.optJSONObject("error")?.optString("message")
+                ?: "eth_getWork not supported by this node endpoint"
             _telemetry.update { it.copy(status = MiningStatus.ERROR, latencyMs = latency) }
-            appendLog(chain.symbol, LogLevel.ERROR, "Monero node error: $err")
+            appendLog(chain.symbol, LogLevel.ERROR, "EVM PoW error: $err")
             delay(5_000)
             return
         }
 
-        val height = header.optLong("height", 0L)
-        val blockHash = header.optString("hash", "0".repeat(64))
-        val diff = header.optLong("difficulty", 0L)
-        val rewardAtomic = header.optLong("reward", 0L)
-        val rewardXmr = BigDecimal(rewardAtomic)
-            .divide(BigDecimal("1000000000000"), 4, RoundingMode.DOWN)
-            .toPlainString()
+        val headerHex = workArray.getString(0)
+        val targetHex = workArray.getString(2)
+        val target = BigInteger(targetHex.removePrefix("0x"), 16)
 
-        val shareTarget = BigInteger("00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", 16)
+        val blockRes = withContext(Dispatchers.IO) {
+            postJsonRpc(rpcUrl, "eth_blockNumber", JSONArray())
+        }
+        val blockNumHex = blockRes.optString("result", "0x0")
+        val blockNum = runCatching { BigInteger(blockNumHex.removePrefix("0x"), 16).toString() }.getOrDefault("--")
 
         _telemetry.update {
             it.copy(
                 status = MiningStatus.MINING,
-                activeEpochOrBlock = "Block #$height",
-                currentBlockReward = "$rewardXmr XMR",
-                targetDifficultyHex = "Diff $diff",
-                minerContract = "Monero JSON-RPC",
+                activeEpochOrBlock = "Block #$blockNum",
+                currentBlockReward = "PoW Native",
+                targetDifficultyHex = targetHex.take(14) + "...",
+                minerContract = "RPC eth_getWork",
                 relayerEnabled = false,
                 latencyMs = latency
             )
         }
-        appendLog(
-            chain.symbol,
-            LogLevel.INFO,
-            "Synced Monero Block #$height | Reward: $rewardXmr XMR | Diff: $diff | RTT ${latency}ms"
-        )
+        appendLog(chain.symbol, LogLevel.INFO, "Mining ${chain.name} Block #$blockNum via eth_getWork | RTT ${latency}ms")
 
-        val shareNonce = mineParallel84(
-            challengeHex = blockHash,
+        val winnerNonce = mineParallel84(
+            challengeHex = headerHex,
             hashAddress = beneficiaryAddress,
-            target = shareTarget,
+            target = target,
             threads = threads,
             algorithm = chain.algorithm,
             maxDurationMs = 15_000L
         )
-        if (shareNonce != null && running) {
+        if (winnerNonce != null && running) {
             _telemetry.update { it.copy(sharesFound = it.sharesFound + 1) }
-            appendLog(
-                chain.symbol,
-                LogLevel.INFO,
-                "Monero Block #$height local PoW share hashed (nonce=$shareNonce)."
-            )
+            val nonceHex = "0x" + winnerNonce.toString(16).padStart(16, '0').takeLast(16)
+            val params = JSONArray().put(nonceHex).put(headerHex).put(headerHex)
+            val submitRes = withContext(Dispatchers.IO) {
+                postJsonRpc(rpcUrl, "eth_submitWork", params)
+            }
+            if (submitRes.optBoolean("result", false)) {
+                _telemetry.update { it.copy(sharesAccepted = it.sharesAccepted + 1) }
+                appendLog(chain.symbol, LogLevel.SUCCESS, "eth_submitWork accepted! Nonce $nonceHex")
+                refreshStatsAsync(chain, beneficiaryAddress)
+            } else {
+                _telemetry.update { it.copy(sharesRejected = it.sharesRejected + 1) }
+                val err = submitRes.optJSONObject("error")?.optString("message") ?: "Rejected"
+                appendLog(chain.symbol, LogLevel.WARN, "eth_submitWork: $err")
+            }
         }
     }
 
     /**
      * Real Stratum v1 TCP Pool Mining Client:
-     * Connects to stratum+tcp://host:port, subscribes, authorizes wallet.worker,
-     * receives mining.set_difficulty & mining.notify jobs, hashes 80-byte headers,
+     * Connects to stratum+tcp://host:port, subscribes, authorizes wallet.worker + coin password (e.g. c=BNB),
+     * receives mining.set_difficulty & mining.notify jobs, hashes 80-byte Bitcoin/SHA256d block headers,
      * and submits real shares via mining.submit!
      */
     private suspend fun runStratumV1Cycle(
@@ -606,7 +482,7 @@ object NodeMiningEngine {
         val t0 = System.currentTimeMillis()
         val socket = Socket()
         socket.connect(InetSocketAddress(host, port), 15_000)
-        socket.soTimeout = 30_000
+        socket.soTimeout = 45_000
         val latency = System.currentTimeMillis() - t0
 
         socket.use { sock ->
@@ -633,14 +509,19 @@ object NodeMiningEngine {
             )
 
             val fullUser = if (workerName.isBlank()) beneficiaryAddress else "$beneficiaryAddress.$workerName"
+            val poolPass = chain.stratumPassword.ifBlank { "x" }
             sendJson(
                 JSONObject()
                     .put("id", authId)
                     .put("method", "mining.authorize")
-                    .put("params", JSONArray().put(fullUser).put("x"))
+                    .put("params", JSONArray().put(fullUser).put(poolPass))
             )
 
-            appendLog(chain.symbol, LogLevel.INFO, "Connected Stratum TCP $host:$port (${latency}ms). Authorizing $fullUser...")
+            appendLog(
+                chain.symbol,
+                LogLevel.INFO,
+                "Connected Stratum TCP $host:$port (${latency}ms) | Worker: $fullUser | Pass: $poolPass"
+            )
 
             var extraNonce1 = ""
             var extraNonce2Size = 4
@@ -664,7 +545,8 @@ object NodeMiningEngine {
                 } else if (id == authId) {
                     val ok = msg.optBoolean("result", false)
                     if (ok) {
-                        appendLog(chain.symbol, LogLevel.SUCCESS, "Stratum worker authorized on $host:$port!")
+                        appendLog(chain.symbol, LogLevel.SUCCESS, "Authorized on $host:$port for real ${chain.symbol} payouts!")
+                        refreshStatsAsync(chain, beneficiaryAddress)
                     } else {
                         val err = msg.opt("error")?.toString() ?: "Authorization rejected"
                         appendLog(chain.symbol, LogLevel.WARN, "Stratum auth: $err")
@@ -673,7 +555,8 @@ object NodeMiningEngine {
                     val accepted = msg.optBoolean("result", false)
                     if (accepted) {
                         _telemetry.update { it.copy(sharesAccepted = it.sharesAccepted + 1) }
-                        appendLog(chain.symbol, LogLevel.SUCCESS, "Stratum SHARE ACCEPTED by pool! (#$id)")
+                        appendLog(chain.symbol, LogLevel.SUCCESS, "Stratum SHARE ACCEPTED by $host! (#$id)")
+                        refreshStatsAsync(chain, beneficiaryAddress)
                     } else {
                         _telemetry.update { it.copy(sharesRejected = it.sharesRejected + 1) }
                         val err = msg.opt("error")?.toString() ?: "Rejected"
@@ -707,7 +590,7 @@ object NodeMiningEngine {
                             it.copy(
                                 status = MiningStatus.MINING,
                                 activeEpochOrBlock = "Job $jobId",
-                                currentBlockReward = "Stratum Pool",
+                                currentBlockReward = "${chain.symbol} Pool",
                                 targetDifficultyHex = "Diff $currentDifficulty",
                                 minerContract = "$host:$port",
                                 latencyMs = latency
@@ -723,7 +606,6 @@ object NodeMiningEngine {
                         activeMiningJob = engineScope.launch {
                             mineStratumJob(
                                 chain = chain,
-                                jobId = jobId,
                                 prevHash = prevHash,
                                 coinb1 = coinb1,
                                 coinb2 = coinb2,
@@ -762,7 +644,6 @@ object NodeMiningEngine {
 
     private suspend fun mineStratumJob(
         chain: ChainProfile,
-        jobId: String,
         prevHash: String,
         coinb1: String,
         coinb2: String,
@@ -778,7 +659,7 @@ object NodeMiningEngine {
     ) = coroutineScope {
         val diff1Target = BigInteger("00000000ffff0000000000000000000000000000000000000000000000000000", 16)
         val target = BigDecimal(diff1Target)
-            .divide(BigDecimal.valueOf(difficulty.coerceAtLeast(0.0001)), 0, RoundingMode.DOWN)
+            .divide(BigDecimal.valueOf(difficulty.coerceAtLeast(0.00001)), 0, RoundingMode.DOWN)
             .toBigInteger()
         val target32 = Keccak256.bigIntToTarget32(target)
 
@@ -790,7 +671,7 @@ object NodeMiningEngine {
 
                 val coinbaseBytes = Keccak256.hexStringToByteArray(coinb1 + extraNonce1 + en2Hex + coinb2)
                 val sha = MessageDigest.getInstance("SHA-256")
-                var merkleRoot = ByteArray(32)
+                val merkleRoot = ByteArray(32)
                 Keccak256.doubleSha256Into(coinbaseBytes, coinbaseBytes.size, merkleRoot, sha)
 
                 val branchBuf = ByteArray(64)
@@ -801,22 +682,31 @@ object NodeMiningEngine {
                     Keccak256.doubleSha256Into(branchBuf, 64, merkleRoot, sha)
                 }
 
-                // 80-byte Stratum block header
+                // Exact 80-byte Bitcoin Stratum v1 block header:
+                // version (LE) + prevhash (4-byte word-swapped) + merkleRoot + ntime (LE) + nbits (LE) + nonce (LE)
                 val header = ByteArray(80)
                 val verBytes = Keccak256.hexToFixedBytes(versionHex, 4).reversedArray()
-                val prevBytes = Keccak256.hexToFixedBytes(prevHash, 32)
+                val rawPrev = Keccak256.hexToFixedBytes(prevHash, 32)
+                val prevSwapped = ByteArray(32)
+                for (i in 0 until 32 step 4) {
+                    prevSwapped[i] = rawPrev[i + 3]
+                    prevSwapped[i + 1] = rawPrev[i + 2]
+                    prevSwapped[i + 2] = rawPrev[i + 1]
+                    prevSwapped[i + 3] = rawPrev[i]
+                }
                 val ntimeBytes = Keccak256.hexToFixedBytes(ntimeHex, 4).reversedArray()
                 val nbitsBytes = Keccak256.hexToFixedBytes(nbitsHex, 4).reversedArray()
 
                 System.arraycopy(verBytes, 0, header, 0, 4)
-                System.arraycopy(prevBytes, 0, header, 4, 32)
+                System.arraycopy(prevSwapped, 0, header, 4, 32)
                 System.arraycopy(merkleRoot, 0, header, 36, 32)
                 System.arraycopy(ntimeBytes, 0, header, 68, 4)
                 System.arraycopy(nbitsBytes, 0, header, 72, 4)
 
                 val digestOut = ByteArray(32)
+                val reversedDigest = ByteArray(32)
                 val scratch = Keccak256.Scratch()
-                var nonce = Random.nextInt().toLong() and 0xFFFFFFFFL
+                var nonce = (Random.nextInt().toLong() and 0xFFFFFFFFL)
                 var localCount = 0L
                 val counter = threadCounters.getOrNull(t)
 
@@ -832,8 +722,10 @@ object NodeMiningEngine {
                         Keccak256.doubleSha256Into(header, 80, digestOut, sha)
                     }
 
-                    // Stratum compares little-endian digest reversed to big-endian against target32
-                    val reversedDigest = digestOut.reversedArray()
+                    for (i in 0 until 32) {
+                        reversedDigest[i] = digestOut[31 - i]
+                    }
+
                     localCount++
                     if (localCount >= 256L) {
                         sessionTotalHashes.addAndGet(localCount)
@@ -852,12 +744,6 @@ object NodeMiningEngine {
         jobs.forEach { it.join() }
     }
 
-    /**
-     * Exact 84-byte packed PoW solver matching HimexMobileNodeMiner:
-     * [0..31]  = challengeNumber (32 bytes)
-     * [32..51] = hashTargetAddress (20 bytes)
-     * [52..83] = nonce (32-byte big-endian unsigned integer)
-     */
     private suspend fun mineParallel84(
         challengeHex: String,
         hashAddress: String,
@@ -945,21 +831,8 @@ object NodeMiningEngine {
                 val updated = withContext(Dispatchers.IO) {
                     when (chain.protocol) {
                         ChainProtocol.HIMEX_POOL_V1 -> fetchHimexStats(chain.endpointUrl.trimEnd('/'), beneficiaryAddress.trim())
+                        ChainProtocol.STRATUM_V1_TCP -> fetchStratumPoolStats(chain, beneficiaryAddress.trim())
                         ChainProtocol.EVM_GETWORK_RPC -> fetchEvmBalanceStats(chain.endpointUrl.trim(), beneficiaryAddress.trim())
-                        ChainProtocol.MONERO_DAEMON_RPC -> MinerStats(
-                            pendingReward = "0.0000",
-                            totalClaimed = "0.0000",
-                            walletBalance = "Daemon Sync",
-                            lastUpdatedMs = System.currentTimeMillis(),
-                            isLoading = false
-                        )
-                        ChainProtocol.STRATUM_V1_TCP -> MinerStats(
-                            pendingReward = "Pool Tracked",
-                            totalClaimed = "--",
-                            walletBalance = "Stratum Live",
-                            lastUpdatedMs = System.currentTimeMillis(),
-                            isLoading = false
-                        )
                     }
                 }
                 _minerStats.value = updated
@@ -974,13 +847,81 @@ object NodeMiningEngine {
         }
     }
 
+    private fun fetchStratumPoolStats(chain: ChainProfile, address: String): MinerStats {
+        val apiBase = chain.statsApiUrl.trim()
+        if (apiBase.isBlank()) {
+            return MinerStats(
+                pendingReward = "Solo Block",
+                totalClaimed = "0.0000",
+                walletBalance = "Direct Payout",
+                lastUpdatedMs = System.currentTimeMillis(),
+                isLoading = false
+            )
+        }
+
+        val req = Request.Builder().url("$apiBase$address").get().build()
+        http.newCall(req).execute().use { res ->
+            val raw = res.body?.string().orEmpty()
+            if (!res.isSuccessful || raw.isBlank()) {
+                return MinerStats(
+                    pendingReward = "0.0000",
+                    totalClaimed = "0.0000",
+                    walletBalance = "Pool Ready",
+                    lastUpdatedMs = System.currentTimeMillis(),
+                    isLoading = false
+                )
+            }
+            val json = JSONObject(raw)
+            return if (apiBase.contains("zergpool") || apiBase.contains("zpool")) {
+                val unpaid = formatPoolNumber(json.optDouble("unpaid", 0.0))
+                val balance = formatPoolNumber(json.optDouble("balance", 0.0))
+                val paidTotal = formatPoolNumber(
+                    if (json.has("paidtotal")) json.optDouble("paidtotal", 0.0)
+                    else json.optDouble("paid24h", 0.0)
+                )
+                MinerStats(
+                    pendingReward = unpaid,
+                    totalClaimed = paidTotal,
+                    walletBalance = balance,
+                    lastUpdatedMs = System.currentTimeMillis(),
+                    isLoading = false
+                )
+            } else if (apiBase.contains("public-pool.io")) {
+                val workers = json.optInt("workersCount", 0)
+                val bestDiff = json.optString("bestDifficulty", "0")
+                MinerStats(
+                    pendingReward = "Diff $bestDiff",
+                    totalClaimed = "$workers Workers",
+                    walletBalance = "PPLNS Active",
+                    lastUpdatedMs = System.currentTimeMillis(),
+                    isLoading = false
+                )
+            } else {
+                MinerStats(
+                    pendingReward = json.optString("unpaid", "0.0000"),
+                    totalClaimed = json.optString("paid", "0.0000"),
+                    walletBalance = json.optString("balance", "0.0000"),
+                    lastUpdatedMs = System.currentTimeMillis(),
+                    isLoading = false
+                )
+            }
+        }
+    }
+
+    private fun formatPoolNumber(value: Double): String {
+        if (value <= 0.0) return "0.0000"
+        return String.format(Locale.US, "%.6f", value).trimEnd('0').trimEnd('.')
+    }
+
     suspend fun claimPendingRewards(
         chain: ChainProfile,
         beneficiaryAddress: String,
         amountHmx: String? = null
     ): Result<String> {
         if (chain.protocol != ChainProtocol.HIMEX_POOL_V1) {
-            return Result.failure(IllegalStateException("Direct /mining/claim is supported on HIMEX Pool v1 chains."))
+            return Result.failure(
+                IllegalStateException("${chain.symbol} payouts are automatically dispatched by the pool once threshold is met. Open Pool Payout Tracker to inspect.")
+            )
         }
         if (!Keccak256.isValidEvmAddress(beneficiaryAddress.trim())) {
             return Result.failure(IllegalArgumentException("Enter a valid 0x wallet address first."))
@@ -1038,7 +979,20 @@ object NodeMiningEngine {
                         chainId = chain.id,
                         online = true,
                         latencyMs = rtt,
-                        detail = if (ready) "Real Rewards Ready • Epoch #$epoch • $reward ${chain.symbol}" else "Pool Paused • Epoch #$epoch"
+                        detail = if (ready) "Claimable • Epoch #$epoch • $reward ${chain.symbol}" else "Pool Paused • Epoch #$epoch"
+                    )
+                }
+                ChainProtocol.STRATUM_V1_TCP -> {
+                    val (host, port) = parseHostPort(chain.endpointUrl)
+                    Socket().use { sock ->
+                        sock.connect(InetSocketAddress(host, port), 8_000)
+                    }
+                    val rtt = System.currentTimeMillis() - t0
+                    ChainProbeResult(
+                        chainId = chain.id,
+                        online = true,
+                        latencyMs = rtt,
+                        detail = "Stratum Live • $host:$port (${chain.stratumPassword})"
                     )
                 }
                 ChainProtocol.EVM_GETWORK_RPC -> {
@@ -1057,36 +1011,6 @@ object NodeMiningEngine {
                         val err = res.optJSONObject("error")?.optString("message") ?: "Invalid RPC response"
                         ChainProbeResult(chain.id, online = false, latencyMs = rtt, detail = err)
                     }
-                }
-                ChainProtocol.MONERO_DAEMON_RPC -> {
-                    val res = postJsonRpcObjectParams(chain.endpointUrl.trim(), "get_last_block_header", JSONObject())
-                    val rtt = System.currentTimeMillis() - t0
-                    val header = res.optJSONObject("result")?.optJSONObject("block_header")
-                    if (header != null) {
-                        val height = header.optLong("height", 0L)
-                        ChainProbeResult(
-                            chainId = chain.id,
-                            online = true,
-                            latencyMs = rtt,
-                            detail = "Monero Online • Block #$height"
-                        )
-                    } else {
-                        val err = res.optJSONObject("error")?.optString("message") ?: "Invalid Monero RPC"
-                        ChainProbeResult(chain.id, online = false, latencyMs = rtt, detail = err)
-                    }
-                }
-                ChainProtocol.STRATUM_V1_TCP -> {
-                    val (host, port) = parseHostPort(chain.endpointUrl)
-                    Socket().use { sock ->
-                        sock.connect(InetSocketAddress(host, port), 8_000)
-                    }
-                    val rtt = System.currentTimeMillis() - t0
-                    ChainProbeResult(
-                        chainId = chain.id,
-                        online = true,
-                        latencyMs = rtt,
-                        detail = "Stratum TCP Online • $host:$port"
-                    )
                 }
             }
         } catch (e: Exception) {
@@ -1199,24 +1123,6 @@ object NodeMiningEngine {
         val payload = JSONObject()
             .put("jsonrpc", "2.0")
             .put("id", 1)
-            .put("method", method)
-            .put("params", params)
-        val req = Request.Builder()
-            .url(rpcUrl)
-            .post(payload.toString().toRequestBody(jsonMediaType))
-            .build()
-        http.newCall(req).execute().use { res ->
-            val raw = res.body?.string() ?: "{}"
-            return runCatching { JSONObject(raw) }.getOrElse {
-                JSONObject().put("error", JSONObject().put("message", "HTTP ${res.code}"))
-            }
-        }
-    }
-
-    private fun postJsonRpcObjectParams(rpcUrl: String, method: String, params: JSONObject): JSONObject {
-        val payload = JSONObject()
-            .put("jsonrpc", "2.0")
-            .put("id", "0")
             .put("method", method)
             .put("params", params)
         val req = Request.Builder()

@@ -70,25 +70,31 @@ class Keccak256MiningTest {
     }
 
     @Test
-    fun famousChainsIncludedAlongsideHimex() {
+    fun realMineableChainsIncludedAlongsideHimex() {
         val symbols = BuiltInChains.defaults.map { it.symbol }
         val chainIds = BuiltInChains.defaults.map { it.chainId }
+        val protocols = BuiltInChains.defaults.map { it.protocol }
         assertTrue(symbols.contains("HMX"))
+        assertTrue(symbols.contains("BTC"))
         assertTrue(symbols.contains("BNB"))
-        assertTrue(symbols.contains("POL"))
-        assertTrue(symbols.contains("MOVR"))
-        assertTrue(symbols.contains("XMR"))
-        assertTrue(symbols.contains("ETH"))
-        assertTrue(symbols.contains("AVAX"))
-        assertTrue(symbols.contains("ARB"))
+        assertTrue(symbols.contains("MATIC"))
+        assertTrue(symbols.contains("DGB"))
+        assertTrue(symbols.contains("BCH"))
+        assertTrue(symbols.contains("LTC"))
+        assertTrue(symbols.contains("DOGE"))
         assertTrue(chainIds.contains(810161L))
         assertTrue(chainIds.contains(56L))
         assertTrue(chainIds.contains(137L))
-        assertTrue(chainIds.contains(1285L))
+        assertTrue(protocols.contains(com.example.model.ChainProtocol.HIMEX_POOL_V1))
+        assertTrue(protocols.contains(com.example.model.ChainProtocol.STRATUM_V1_TCP))
     }
 
     @Test
-    fun moneroAddressAnd20ByteDerivationWorks() {
+    fun bitcoinMoneroAnd20ByteDerivationWorks() {
+        assertTrue(Keccak256.isValidBitcoinAddress("bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh"))
+        assertTrue(Keccak256.isValidBitcoinAddress("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"))
+        assertFalse(Keccak256.isValidBitcoinAddress("bc1short"))
+
         val sampleMonero = "4" + "A".repeat(94)
         assertTrue(Keccak256.isValidMoneroAddress(sampleMonero))
         assertTrue(Keccak256.isValidWalletAddress(sampleMonero, allowAnyNonBlank = false))

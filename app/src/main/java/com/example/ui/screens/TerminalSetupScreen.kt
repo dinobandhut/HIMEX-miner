@@ -87,8 +87,8 @@ fun TerminalSetupScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
-    var walletInput by remember(state.settings.beneficiaryAddress) {
-        mutableStateOf(state.settings.beneficiaryAddress)
+    var walletInput by remember(state.activeWalletAddress, state.activeChain.id) {
+        mutableStateOf(state.activeWalletAddress)
     }
     var workerInput by remember(state.settings.workerName) {
         mutableStateOf(state.settings.workerName)
@@ -121,7 +121,6 @@ fun TerminalSetupScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Node Setup & Wallet Card
             item {
                 Card(
                     shape = RoundedCornerShape(20.dp),
@@ -142,8 +141,8 @@ fun TerminalSetupScreen(
                                 walletInput = it.trim()
                                 walletStatusMsg = null
                             },
-                            label = { Text("Payout Wallet Address (${state.activeChain.symbol})") },
-                            placeholder = { Text("0x... or Monero / Pool Wallet") },
+                            label = { Text("${state.activeChain.symbol} Payout Wallet") },
+                            placeholder = { Text(state.activeChain.walletKind.hint) },
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
                             trailingIcon = {
@@ -184,9 +183,9 @@ fun TerminalSetupScreen(
                             onClick = {
                                 onSaveWorkerName(workerInput)
                                 if (onSaveWallet(walletInput)) {
-                                    walletStatusMsg = "Payout wallet & worker saved." to true
+                                    walletStatusMsg = "${state.activeChain.symbol} payout wallet & worker saved." to true
                                 } else {
-                                    walletStatusMsg = "Invalid payout address for ${state.activeChain.name}." to false
+                                    walletStatusMsg = "Must be a valid ${state.activeChain.walletKind.hint}." to false
                                 }
                             },
                             shape = RoundedCornerShape(12.dp),
@@ -197,7 +196,7 @@ fun TerminalSetupScreen(
                         ) {
                             Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Save Payout Wallet & Worker")
+                            Text("Save ${state.activeChain.symbol} Wallet & Worker")
                         }
 
                         Row(
@@ -249,7 +248,7 @@ fun TerminalSetupScreen(
                                 color = HimexCyan
                             )
                             Text(
-                                text = "${state.activeChain.name} (Chain ID ${state.activeChain.chainId})",
+                                text = "${state.activeChain.name} (${state.activeChain.symbol})",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = TextPrimary
                             )
@@ -270,7 +269,6 @@ fun TerminalSetupScreen(
                 }
             }
 
-            // 2. Live Terminal Header & Filters
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(

@@ -8,11 +8,13 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.crypto.Keccak256
 import com.example.model.BuiltInChains
 import com.example.model.ChainProfile
 import com.example.model.ChainProtocol
 import com.example.model.ClaimMode
 import com.example.model.HashAlgorithm
+import com.example.model.WalletAddressKind
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -22,19 +24,34 @@ private val Context.minerDataStore: DataStore<Preferences> by preferencesDataSto
 
 data class MinerSettings(
     val beneficiaryAddress: String = "",
+    val chainWallets: Map<String, String> = emptyMap(),
     val workerName: String = "himex_mobile",
-    val autoClaimThresholdHmx: String = "", // Blank = off, e.g. "10" = auto-claim when pending >= 10 HMX
+    val autoClaimThresholdHmx: String = "",
     val selectedChainId: String = BuiltInChains.HIMEX_MAINNET_ID,
     val threadCount: Int = 2,
     val claimMode: ClaimMode = ClaimMode.MANUAL,
     val foregroundServiceEnabled: Boolean = true,
     val chains: List<ChainProfile> = BuiltInChains.defaults
-)
+) {
+    fun walletForChain(chain: ChainProfile): String {
+        val specific = chainWallets[chain.id]?.trim().orEmpty()
+        if (specific.isNotBlank()) return specific
+        if (chain.walletKind == WalletAddressKind.EVM_0X && Keccak256.isValidEvmAddress(beneficiaryAddress)) {
+            return beneficiaryAddress
+        }
+        if (chain.walletKind == WalletAddressKind.BTC_BECH32_OR_BASE58) {
+            val anyBtc = chainWallets.values.firstOrNull { Keccak256.isValidBitcoinAddress(it) }
+            if (!anyBtc.isNullOrBlank()) return anyBtc
+        }
+        return if (chain.walletKind == WalletAddressKind.EVM_0X) beneficiaryAddress else ""
+    }
+}
 
 class MinerPreferencesRepository(private val context: Context) {
 
     private object Keys {
         val BENEFICIARY_ADDRESS = stringPreferencesKey("beneficiary_address")
+        val CHAIN_WALLETS_JSON = stringPreferencesKey("chain_wallets_json")
         val WORKER_NAME = stringPreferencesKey("worker_name")
         val AUTO_CLAIM_THRESHOLD = stringPreferencesKey("auto_claim_threshold")
         val SELECTED_CHAIN_ID = stringPreferencesKey("selected_chain_id")
@@ -48,9 +65,9 @@ class MinerPreferencesRepository(private val context: Context) {
     val settingsFlow: Flow<MinerSettings> = context.minerDataStore.data.map { prefs ->
         val savedCustom = decodeChains(prefs[Keys.CUSTOM_CHAINS_JSON])
         val overrides = decodeOverrides(prefs[Keys.OVERRIDE_ENDPOINTS_JSON])
+        val chainWallets = decodeWalletsMap(prefs[Keys.CHAIN_WALLETS_JSON])
 
         val mergedChains = buildList {
-            // Compulsory HIMEX Smart Chain (810161) is always pinned first with canonical endpoint
             add(BuiltInChains.himexMainnet)
             BuiltInChains.defaults
                 .filter { it.id != BuiltInChains.HIMEX_MAINNET_ID }
@@ -86,6 +103,7 @@ class MinerPreferencesRepository(private val context: Context) {
 
         MinerSettings(
             beneficiaryAddress = prefs[Keys.BENEFICIARY_ADDRESS].orEmpty(),
+            chainWallets = chainWallets,
             workerName = prefs[Keys.WORKER_NAME]?.takeIf { it.isNotBlank() } ?: "himex_mobile",
             autoClaimThresholdHmx = prefs[Keys.AUTO_CLAIM_THRESHOLD].orEmpty(),
             selectedChainId = selectedId,
@@ -96,8 +114,16 @@ class MinerPreferencesRepository(private val context: Context) {
         )
     }
 
-    suspend fun setBeneficiaryAddress(address: String) {
-        context.minerDataStore.edit { it[Keys.BENEFICIARY_ADDRESS] = address.trim() }
+    suspend fun setWalletForChain(chain: ChainProfile, address: String) {
+        val clean = address.trim()
+        context.minerDataStore.edit { prefs ->
+            val currentMap = decodeWalletsMap(prefs[Keys.CHAIN_WALLETS_JSON]).toMutableMap()
+            currentMap[chain.id] = clean
+            prefs[Keys.CHAIN_WALLETS_JSON] = encodeWalletsMap(currentMap)
+            if (chain.walletKind == WalletAddressKind.EVM_0X && Keccak256.isValidEvmAddress(clean)) {
+                prefs[Keys.BENEFICIARY_ADDRESS] = clean
+            }
+        }
     }
 
     suspend fun setWorkerName(worker: String) {
@@ -163,6 +189,29 @@ class MinerPreferencesRepository(private val context: Context) {
         }
     }
 
+    private fun encodeWalletsMap(map: Map<String, String>): String {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        return obj.toString()
+    }
+
+    private fun decodeWalletsMap(json: String?): Map<String, String> {
+        if (json.isNullOrBlank()) return emptyMap()
+        return try {
+            val obj = JSONObject(json)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optString(k, "")
+                    if (v.isNotBlank()) put(k, v)
+                }
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
     private fun encodeOverrides(map: Map<String, Pair<String, ChainProtocol?>>): String {
         val obj = JSONObject()
         map.forEach { (id, pair) ->
@@ -210,6 +259,10 @@ class MinerPreferencesRepository(private val context: Context) {
                     .put("symbol", c.symbol)
                     .put("endpointUrl", c.endpointUrl)
                     .put("explorerUrl", c.explorerUrl)
+                    .put("statsApiUrl", c.statsApiUrl)
+                    .put("payoutDashboardUrl", c.payoutDashboardUrl)
+                    .put("stratumPassword", c.stratumPassword)
+                    .put("walletKind", c.walletKind.name)
                     .put("protocol", c.protocol.name)
                     .put("algorithm", c.algorithm.name)
                     .put("accentHex", c.accentHex)
@@ -226,11 +279,14 @@ class MinerPreferencesRepository(private val context: Context) {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
                     val protocol = runCatching {
-                        ChainProtocol.valueOf(obj.optString("protocol", ChainProtocol.HIMEX_POOL_V1.name))
-                    }.getOrDefault(ChainProtocol.HIMEX_POOL_V1)
+                        ChainProtocol.valueOf(obj.optString("protocol", ChainProtocol.STRATUM_V1_TCP.name))
+                    }.getOrDefault(ChainProtocol.STRATUM_V1_TCP)
                     val algo = runCatching {
-                        HashAlgorithm.valueOf(obj.optString("algorithm", HashAlgorithm.KECCAK_256.name))
-                    }.getOrDefault(HashAlgorithm.KECCAK_256)
+                        HashAlgorithm.valueOf(obj.optString("algorithm", HashAlgorithm.DOUBLE_SHA256.name))
+                    }.getOrDefault(HashAlgorithm.DOUBLE_SHA256)
+                    val walletKind = runCatching {
+                        WalletAddressKind.valueOf(obj.optString("walletKind", WalletAddressKind.COIN_SPECIFIC.name))
+                    }.getOrDefault(WalletAddressKind.COIN_SPECIFIC)
                     add(
                         ChainProfile(
                             id = obj.getString("id"),
@@ -239,6 +295,10 @@ class MinerPreferencesRepository(private val context: Context) {
                             symbol = obj.getString("symbol"),
                             endpointUrl = obj.getString("endpointUrl"),
                             explorerUrl = obj.optString("explorerUrl", ""),
+                            statsApiUrl = obj.optString("statsApiUrl", ""),
+                            payoutDashboardUrl = obj.optString("payoutDashboardUrl", ""),
+                            stratumPassword = obj.optString("stratumPassword", "x"),
+                            walletKind = walletKind,
                             protocol = protocol,
                             algorithm = algo,
                             isCompulsoryNative = false,

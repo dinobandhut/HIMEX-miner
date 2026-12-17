@@ -16,6 +16,7 @@ import com.example.model.LogLevel
 import com.example.model.MinerStats
 import com.example.model.MiningTelemetryState
 import com.example.model.NodeLogEntry
+import com.example.model.WalletAddressKind
 import com.example.service.MiningForegroundService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,6 +31,7 @@ import java.util.UUID
 data class MinerUiState(
     val settings: MinerSettings = MinerSettings(),
     val activeChain: ChainProfile = BuiltInChains.himexMainnet,
+    val activeWalletAddress: String = "",
     val telemetry: MiningTelemetryState = MiningTelemetryState(),
     val stats: MinerStats = MinerStats(),
     val logs: List<NodeLogEntry> = emptyList(),
@@ -63,6 +65,7 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
         MinerUiState(
             settings = settings,
             activeChain = resolvedChain,
+            activeWalletAddress = settings.walletForChain(resolvedChain),
             telemetry = telemetry,
             stats = stats,
             logs = logs
@@ -87,9 +90,10 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val initial = repository.settingsFlow.first()
             val chain = initial.chains.find { it.id == initial.selectedChainId } ?: BuiltInChains.himexMainnet
+            val wallet = initial.walletForChain(chain)
             NodeMiningEngine.selectChain(
                 chain = chain,
-                beneficiaryAddress = initial.beneficiaryAddress,
+                beneficiaryAddress = wallet,
                 resumeIfRunning = false,
                 threads = initial.threadCount,
                 claimMode = initial.claimMode,
@@ -108,13 +112,13 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val addr = current.settings.beneficiaryAddress.trim()
+        val addr = current.activeWalletAddress.trim()
         if (!NodeMiningEngine.isWalletValidForChain(addr, current.activeChain)) {
             needsWalletPromptFlow.value = true
             NodeMiningEngine.appendLog(
                 current.activeChain.symbol,
                 LogLevel.WARN,
-                "Cannot start node: please configure a valid ${current.activeChain.symbol} payout wallet address."
+                "Cannot start node: configure a ${current.activeChain.walletKind.hint} for ${current.activeChain.symbol}."
             )
             return
         }
@@ -143,12 +147,12 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
             return false
         }
         viewModelScope.launch {
-            repository.setBeneficiaryAddress(trimmed)
+            repository.setWalletForChain(chain, trimmed)
             needsWalletPromptFlow.value = false
             NodeMiningEngine.appendLog(
                 chain.symbol,
                 LogLevel.INFO,
-                "Payout wallet updated: ${trimmed.take(10)}...${trimmed.takeLast(6)}"
+                "${chain.symbol} payout wallet saved: ${trimmed.take(10)}...${trimmed.takeLast(6)}"
             )
             NodeMiningEngine.refreshStatsAsync(chain, trimmed)
         }
@@ -167,11 +171,11 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
             val current = uiState.value
             val label = if (threshold.isBlank()) "Off" else "$threshold HMX"
             NodeMiningEngine.appendLog(current.activeChain.symbol, LogLevel.INFO, "Auto-claim threshold set to: $label")
-            if (current.telemetry.isRunning && NodeMiningEngine.isWalletValidForChain(current.settings.beneficiaryAddress, current.activeChain)) {
+            if (current.telemetry.isRunning && NodeMiningEngine.isWalletValidForChain(current.activeWalletAddress, current.activeChain)) {
                 NodeMiningEngine.stopMining(logStop = false)
                 NodeMiningEngine.startMining(
                     chain = current.activeChain,
-                    beneficiaryAddress = current.settings.beneficiaryAddress,
+                    beneficiaryAddress = current.activeWalletAddress,
                     threads = current.settings.threadCount,
                     claimMode = current.settings.claimMode,
                     workerName = current.settings.workerName,
@@ -184,15 +188,16 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
     fun selectChain(chain: ChainProfile) {
         viewModelScope.launch {
             repository.setSelectedChainId(chain.id)
-            val current = uiState.value
+            val latestSettings = repository.settingsFlow.first()
+            val wallet = latestSettings.walletForChain(chain)
             NodeMiningEngine.selectChain(
                 chain = chain,
-                beneficiaryAddress = current.settings.beneficiaryAddress,
+                beneficiaryAddress = wallet,
                 resumeIfRunning = true,
-                threads = current.settings.threadCount,
-                claimMode = current.settings.claimMode,
-                workerName = current.settings.workerName,
-                autoClaimThresholdHmx = current.settings.autoClaimThresholdHmx
+                threads = latestSettings.threadCount,
+                claimMode = latestSettings.claimMode,
+                workerName = latestSettings.workerName,
+                autoClaimThresholdHmx = latestSettings.autoClaimThresholdHmx
             )
         }
     }
@@ -202,10 +207,11 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
             repository.updateChainEndpoint(chainId, endpointUrl, protocol)
             val updatedSettings = repository.settingsFlow.first()
             val updatedChain = updatedSettings.chains.find { it.id == chainId } ?: return@launch
+            val wallet = updatedSettings.walletForChain(updatedChain)
             if (uiState.value.activeChain.id == chainId) {
                 NodeMiningEngine.selectChain(
                     chain = updatedChain,
-                    beneficiaryAddress = updatedSettings.beneficiaryAddress,
+                    beneficiaryAddress = wallet,
                     resumeIfRunning = uiState.value.telemetry.isRunning,
                     threads = updatedSettings.threadCount,
                     claimMode = updatedSettings.claimMode,
@@ -222,11 +228,11 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
             val clamped = threads.coerceIn(1, uiState.value.maxCores)
             repository.setThreadCount(clamped)
             val current = uiState.value
-            if (current.telemetry.isRunning && NodeMiningEngine.isWalletValidForChain(current.settings.beneficiaryAddress, current.activeChain)) {
+            if (current.telemetry.isRunning && NodeMiningEngine.isWalletValidForChain(current.activeWalletAddress, current.activeChain)) {
                 NodeMiningEngine.stopMining(logStop = false)
                 NodeMiningEngine.startMining(
                     chain = current.activeChain,
-                    beneficiaryAddress = current.settings.beneficiaryAddress,
+                    beneficiaryAddress = current.activeWalletAddress,
                     threads = clamped,
                     claimMode = current.settings.claimMode,
                     workerName = current.settings.workerName,
@@ -245,11 +251,11 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
                 LogLevel.INFO,
                 "Claim mode switched to ${mode.displayLabel} (${mode.wireValue})"
             )
-            if (current.telemetry.isRunning && NodeMiningEngine.isWalletValidForChain(current.settings.beneficiaryAddress, current.activeChain)) {
+            if (current.telemetry.isRunning && NodeMiningEngine.isWalletValidForChain(current.activeWalletAddress, current.activeChain)) {
                 NodeMiningEngine.stopMining(logStop = false)
                 NodeMiningEngine.startMining(
                     chain = current.activeChain,
-                    beneficiaryAddress = current.settings.beneficiaryAddress,
+                    beneficiaryAddress = current.activeWalletAddress,
                     threads = current.settings.threadCount,
                     claimMode = mode,
                     workerName = current.settings.workerName,
@@ -272,7 +278,7 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshStats() {
         val current = uiState.value
-        NodeMiningEngine.refreshStatsAsync(current.activeChain, current.settings.beneficiaryAddress)
+        NodeMiningEngine.refreshStatsAsync(current.activeChain, current.activeWalletAddress)
     }
 
     fun claimRewards(amountHmx: String?) {
@@ -283,7 +289,7 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
             claimFeedbackFlow.value = null to false
             val res = NodeMiningEngine.claimPendingRewards(
                 chain = current.activeChain,
-                beneficiaryAddress = current.settings.beneficiaryAddress,
+                beneficiaryAddress = current.activeWalletAddress,
                 amountHmx = amountHmx
             )
             res.onSuccess { msg ->
@@ -305,12 +311,18 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
         symbol: String,
         endpointUrl: String,
         explorerUrl: String,
+        stratumPassword: String,
         protocol: ChainProtocol,
         algorithm: HashAlgorithm,
         accentHex: Long,
         switchImmediately: Boolean
     ) {
         viewModelScope.launch {
+            val walletKind = if (protocol == ChainProtocol.HIMEX_POOL_V1 || protocol == ChainProtocol.EVM_GETWORK_RPC) {
+                WalletAddressKind.EVM_0X
+            } else {
+                WalletAddressKind.COIN_SPECIFIC
+            }
             val profile = ChainProfile(
                 id = "custom-${chainId}-${UUID.randomUUID().toString().take(6)}",
                 name = name.trim(),
@@ -318,6 +330,8 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
                 symbol = symbol.trim().uppercase(),
                 endpointUrl = endpointUrl.trim(),
                 explorerUrl = explorerUrl.trim(),
+                stratumPassword = stratumPassword.trim().ifBlank { "x" },
+                walletKind = walletKind,
                 protocol = protocol,
                 algorithm = algorithm,
                 isCompulsoryNative = false,

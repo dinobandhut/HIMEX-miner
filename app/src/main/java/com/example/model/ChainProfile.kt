@@ -5,17 +5,13 @@ enum class ChainProtocol(val label: String, val description: String) {
         label = "HIMEX Pool API v1",
         description = "Native HTTP /mining/config, 84-byte Keccak-256 PoW, /mining/submit & /mining/claim"
     ),
-    EVM_GETWORK_RPC(
-        label = "EVM JSON-RPC (eth_getWork)",
-        description = "Standard EVM JSON-RPC (eth_getWork / eth_submitWork / eth_getBlockByNumber)"
-    ),
-    MONERO_DAEMON_RPC(
-        label = "Monero Daemon JSON-RPC",
-        description = "CryptoNote / Monero JSON-RPC (get_last_block_header / get_block_template)"
-    ),
     STRATUM_V1_TCP(
         label = "Stratum v1 Pool (TCP)",
         description = "Direct stratum+tcp:// pool mining (mining.subscribe / authorize / submit)"
+    ),
+    EVM_GETWORK_RPC(
+        label = "EVM JSON-RPC (eth_getWork)",
+        description = "Standard EVM PoW JSON-RPC (eth_getWork / eth_submitWork)"
     )
 }
 
@@ -29,6 +25,12 @@ enum class ClaimMode(val wireValue: String, val displayLabel: String) {
     AUTO("auto", "Auto Per Block")
 }
 
+enum class WalletAddressKind(val hint: String) {
+    EVM_0X("42-char 0x EVM address"),
+    BTC_BECH32_OR_BASE58("Bitcoin address (bc1..., 1..., or 3...)"),
+    COIN_SPECIFIC("Valid native coin payout address")
+}
+
 data class ChainProfile(
     val id: String,
     val name: String,
@@ -36,6 +38,10 @@ data class ChainProfile(
     val symbol: String,
     val endpointUrl: String,
     val explorerUrl: String = "",
+    val statsApiUrl: String = "",
+    val payoutDashboardUrl: String = "",
+    val stratumPassword: String = "x",
+    val walletKind: WalletAddressKind = WalletAddressKind.EVM_0X,
     val protocol: ChainProtocol,
     val algorithm: HashAlgorithm = HashAlgorithm.KECCAK_256,
     val isCompulsoryNative: Boolean = false,
@@ -52,145 +58,150 @@ object BuiltInChains {
         symbol = "HMX",
         endpointUrl = "https://explorerhimex.duckdns.org/api/v1",
         explorerUrl = "https://explorerhimex.duckdns.org",
+        statsApiUrl = "https://explorerhimex.duckdns.org/api/v1/mining/miner/",
+        payoutDashboardUrl = "https://explorerhimex.duckdns.org",
+        stratumPassword = "x",
+        walletKind = WalletAddressKind.EVM_0X,
         protocol = ChainProtocol.HIMEX_POOL_V1,
         algorithm = HashAlgorithm.KECCAK_256,
         isCompulsoryNative = true,
         accentHex = 0xFF00E5FF
     )
 
+    /**
+     * Strictly real PoW-mineable and payout/claim-capable networks:
+     * - HIMEX Smart Chain (810161) via native Keccak-256 Pool API v1 (/mining/submit + /mining/claim)
+     * - Real Stratum v1 Double-SHA256 pools with live wallet stats & automatic/threshold payouts
+     */
     val defaults: List<ChainProfile> = listOf(
         himexMainnet,
         ChainProfile(
-            id = "himex-testnet-810162",
-            name = "HIMEX DevNet / Mirror",
-            chainId = 810162L,
-            symbol = "tHMX",
-            endpointUrl = "https://explorerhimex.duckdns.org/api/v1",
-            explorerUrl = "https://explorerhimex.duckdns.org",
-            protocol = ChainProtocol.HIMEX_POOL_V1,
-            algorithm = HashAlgorithm.KECCAK_256,
+            id = "btc-public-pool-pplns",
+            name = "Bitcoin (Public Pool PPLNS)",
+            chainId = 0L,
+            symbol = "BTC",
+            endpointUrl = "stratum+tcp://public-pool.io:13333",
+            explorerUrl = "https://mempool.space",
+            statsApiUrl = "https://public-pool.io:40557/api/client/",
+            payoutDashboardUrl = "https://web.public-pool.io",
+            stratumPassword = "x",
+            walletKind = WalletAddressKind.BTC_BECH32_OR_BASE58,
+            protocol = ChainProtocol.STRATUM_V1_TCP,
+            algorithm = HashAlgorithm.DOUBLE_SHA256,
             isCompulsoryNative = false,
-            accentHex = 0xFF10B981
+            accentHex = 0xFFF7931A
         ),
         ChainProfile(
-            id = "bnb-smart-chain-56",
-            name = "BNB Smart Chain",
+            id = "btc-ckpool-solo",
+            name = "Bitcoin Solo (CKPool)",
+            chainId = 0L,
+            symbol = "BTC",
+            endpointUrl = "stratum+tcp://solo.ckpool.org:3333",
+            explorerUrl = "https://mempool.space",
+            statsApiUrl = "",
+            payoutDashboardUrl = "https://stats.ckpool.org",
+            stratumPassword = "x",
+            walletKind = WalletAddressKind.BTC_BECH32_OR_BASE58,
+            protocol = ChainProtocol.STRATUM_V1_TCP,
+            algorithm = HashAlgorithm.DOUBLE_SHA256,
+            isCompulsoryNative = false,
+            accentHex = 0xFFF59E0B
+        ),
+        ChainProfile(
+            id = "bnb-zergpool-sha256",
+            name = "BNB Smart Chain (Zergpool)",
             chainId = 56L,
             symbol = "BNB",
-            endpointUrl = "https://bsc-dataseed.binance.org",
+            endpointUrl = "stratum+tcp://sha256.mine.zergpool.com:3333",
             explorerUrl = "https://bscscan.com",
-            protocol = ChainProtocol.EVM_GETWORK_RPC,
-            algorithm = HashAlgorithm.KECCAK_256,
+            statsApiUrl = "https://zergpool.com/api/wallet?address=",
+            payoutDashboardUrl = "https://zergpool.com/?address=",
+            stratumPassword = "c=BNB",
+            walletKind = WalletAddressKind.EVM_0X,
+            protocol = ChainProtocol.STRATUM_V1_TCP,
+            algorithm = HashAlgorithm.DOUBLE_SHA256,
             isCompulsoryNative = false,
             accentHex = 0xFFF0B90B
         ),
         ChainProfile(
-            id = "polygon-pos-137",
-            name = "Polygon PoS",
+            id = "polygon-zergpool-sha256",
+            name = "Polygon (Zergpool)",
             chainId = 137L,
-            symbol = "POL",
-            endpointUrl = "https://polygon-bor-rpc.publicnode.com",
+            symbol = "MATIC",
+            endpointUrl = "stratum+tcp://sha256.mine.zergpool.com:3333",
             explorerUrl = "https://polygonscan.com",
-            protocol = ChainProtocol.EVM_GETWORK_RPC,
-            algorithm = HashAlgorithm.KECCAK_256,
+            statsApiUrl = "https://zergpool.com/api/wallet?address=",
+            payoutDashboardUrl = "https://zergpool.com/?address=",
+            stratumPassword = "c=MATIC",
+            walletKind = WalletAddressKind.EVM_0X,
+            protocol = ChainProtocol.STRATUM_V1_TCP,
+            algorithm = HashAlgorithm.DOUBLE_SHA256,
             isCompulsoryNative = false,
             accentHex = 0xFF8247E5
         ),
         ChainProfile(
-            id = "moonriver-1285",
-            name = "Moonriver",
-            chainId = 1285L,
-            symbol = "MOVR",
-            endpointUrl = "https://rpc.api.moonriver.moonbeam.network",
-            explorerUrl = "https://moonriver.moonscan.io",
-            protocol = ChainProtocol.EVM_GETWORK_RPC,
-            algorithm = HashAlgorithm.KECCAK_256,
+            id = "dgb-zergpool-sha256",
+            name = "DigiByte (Zergpool SHA-256)",
+            chainId = 20L,
+            symbol = "DGB",
+            endpointUrl = "stratum+tcp://sha256.mine.zergpool.com:3333",
+            explorerUrl = "https://digiexplorer.info",
+            statsApiUrl = "https://zergpool.com/api/wallet?address=",
+            payoutDashboardUrl = "https://zergpool.com/?address=",
+            stratumPassword = "c=DGB",
+            walletKind = WalletAddressKind.COIN_SPECIFIC,
+            protocol = ChainProtocol.STRATUM_V1_TCP,
+            algorithm = HashAlgorithm.DOUBLE_SHA256,
             isCompulsoryNative = false,
-            accentHex = 0xFF53CBC9
+            accentHex = 0xFF0066CC
         ),
         ChainProfile(
-            id = "monero-xmr-mainnet",
-            name = "Monero (XMR Node)",
-            chainId = 18089L,
-            symbol = "XMR",
-            endpointUrl = "https://xmr.nodely.dev:18089/json_rpc",
-            explorerUrl = "https://xmrchain.net",
-            protocol = ChainProtocol.MONERO_DAEMON_RPC,
-            algorithm = HashAlgorithm.KECCAK_256,
+            id = "bch-zergpool-sha256",
+            name = "Bitcoin Cash (Zergpool)",
+            chainId = 145L,
+            symbol = "BCH",
+            endpointUrl = "stratum+tcp://sha256.mine.zergpool.com:3333",
+            explorerUrl = "https://blockchair.com/bitcoin-cash",
+            statsApiUrl = "https://zergpool.com/api/wallet?address=",
+            payoutDashboardUrl = "https://zergpool.com/?address=",
+            stratumPassword = "c=BCH",
+            walletKind = WalletAddressKind.COIN_SPECIFIC,
+            protocol = ChainProtocol.STRATUM_V1_TCP,
+            algorithm = HashAlgorithm.DOUBLE_SHA256,
             isCompulsoryNative = false,
-            accentHex = 0xFFFF6600
+            accentHex = 0xFF0AC18E
         ),
         ChainProfile(
-            id = "ethereum-mainnet-1",
-            name = "Ethereum Mainnet",
-            chainId = 1L,
-            symbol = "ETH",
-            endpointUrl = "https://ethereum-rpc.publicnode.com",
-            explorerUrl = "https://etherscan.io",
-            protocol = ChainProtocol.EVM_GETWORK_RPC,
-            algorithm = HashAlgorithm.KECCAK_256,
+            id = "ltc-zergpool-sha256",
+            name = "Litecoin (Zergpool)",
+            chainId = 2L,
+            symbol = "LTC",
+            endpointUrl = "stratum+tcp://sha256.mine.zergpool.com:3333",
+            explorerUrl = "https://blockchair.com/litecoin",
+            statsApiUrl = "https://zergpool.com/api/wallet?address=",
+            payoutDashboardUrl = "https://zergpool.com/?address=",
+            stratumPassword = "c=LTC",
+            walletKind = WalletAddressKind.COIN_SPECIFIC,
+            protocol = ChainProtocol.STRATUM_V1_TCP,
+            algorithm = HashAlgorithm.DOUBLE_SHA256,
             isCompulsoryNative = false,
-            accentHex = 0xFF627EEA
+            accentHex = 0xFF345D9D
         ),
         ChainProfile(
-            id = "avalanche-c-43114",
-            name = "Avalanche C-Chain",
-            chainId = 43114L,
-            symbol = "AVAX",
-            endpointUrl = "https://api.avax.network/ext/bc/C/rpc",
-            explorerUrl = "https://snowtrace.io",
-            protocol = ChainProtocol.EVM_GETWORK_RPC,
-            algorithm = HashAlgorithm.KECCAK_256,
+            id = "doge-zpool-sha256",
+            name = "Dogecoin (Zpool)",
+            chainId = 3L,
+            symbol = "DOGE",
+            endpointUrl = "stratum+tcp://sha256.mine.zpool.ca:3333",
+            explorerUrl = "https://dogechain.info",
+            statsApiUrl = "https://zpool.ca/api/wallet?address=",
+            payoutDashboardUrl = "https://zpool.ca/?address=",
+            stratumPassword = "c=DOGE",
+            walletKind = WalletAddressKind.COIN_SPECIFIC,
+            protocol = ChainProtocol.STRATUM_V1_TCP,
+            algorithm = HashAlgorithm.DOUBLE_SHA256,
             isCompulsoryNative = false,
-            accentHex = 0xFFE84142
-        ),
-        ChainProfile(
-            id = "arbitrum-one-42161",
-            name = "Arbitrum One",
-            chainId = 42161L,
-            symbol = "ARB",
-            endpointUrl = "https://arb1.arbitrum.io/rpc",
-            explorerUrl = "https://arbiscan.io",
-            protocol = ChainProtocol.EVM_GETWORK_RPC,
-            algorithm = HashAlgorithm.KECCAK_256,
-            isCompulsoryNative = false,
-            accentHex = 0xFF28A0F0
-        ),
-        ChainProfile(
-            id = "base-mainnet-8453",
-            name = "Base Mainnet",
-            chainId = 8453L,
-            symbol = "ETH",
-            endpointUrl = "https://mainnet.base.org",
-            explorerUrl = "https://basescan.org",
-            protocol = ChainProtocol.EVM_GETWORK_RPC,
-            algorithm = HashAlgorithm.KECCAK_256,
-            isCompulsoryNative = false,
-            accentHex = 0xFF3B82F6
-        ),
-        ChainProfile(
-            id = "etc-mainnet-61",
-            name = "Ethereum Classic (PoW RPC)",
-            chainId = 61L,
-            symbol = "ETC",
-            endpointUrl = "https://etc.rivet.link",
-            explorerUrl = "https://blockscout.com/etc/mainnet",
-            protocol = ChainProtocol.EVM_GETWORK_RPC,
-            algorithm = HashAlgorithm.KECCAK_256,
-            isCompulsoryNative = false,
-            accentHex = 0xFF34D399
-        ),
-        ChainProfile(
-            id = "ethw-mainnet-10001",
-            name = "EthereumPoW (ETHW RPC)",
-            chainId = 10001L,
-            symbol = "ETHW",
-            endpointUrl = "https://mainnet.ethereumpow.org",
-            explorerUrl = "https://www.oklink.com/ethw",
-            protocol = ChainProtocol.EVM_GETWORK_RPC,
-            algorithm = HashAlgorithm.KECCAK_256,
-            isCompulsoryNative = false,
-            accentHex = 0xFFF59E0B
+            accentHex = 0xFFC2A633
         )
     )
 }
