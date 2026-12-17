@@ -1,0 +1,6 @@
+{
+  "name": "HIMEX Miner",
+  "description": "Multi-chain mobile PoW node miner with compulsory HIMEX Smart Chain (810161) native coin mining, custom blockchain switching, and real-time hashrate telemetry.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

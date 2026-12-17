@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">HIMEX Miner</string>
+    <string name="nav_console">Node</string>
+    <string name="nav_chains">Chains</string>
+    <string name="nav_terminal">Setup &amp; Logs</string>
+    <string name="start_mining">Start Node</string>
+    <string name="stop_mining">Stop Node</string>
+    <string name="claim_rewards">Claim Rewards</string>
+    <string name="refresh_stats">Refresh Stats</string>
+    <string name="add_custom_chain">Add Custom Chain</string>
+    <string name="switch_chain">Switch Chain</string>
+    <string name="wallet_address_label">Beneficiary Wallet (0x...)</string>
+    <string name="wallet_address_hint">Enter your 42-char EVM 0x address</string>
+    <string name="claim_mode_manual">Manual Claim</string>
+    <string name="claim_mode_auto">Auto Send</string>
+    <string name="compulsory_badge">COMPULSORY NATIVE</string>
+    <string name="notification_channel_name">Node Mining Telemetry</string>
+    <string name="notification_channel_desc">Displays active multi-chain PoW node mining status and hashrate</string>
+</resources>
