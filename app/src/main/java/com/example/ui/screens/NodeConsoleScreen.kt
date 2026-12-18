@@ -10,7 +10,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +24,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,8 +45,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -73,9 +69,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mining.NodeMiningEngine
 import com.example.model.ChainProtocol
-import com.example.model.ClaimMode
 import com.example.model.MiningStatus
 import com.example.model.WalletAddressKind
+import com.example.service.formatCoinAmountCompact
+import com.example.service.formatCoinPerSec
 import com.example.service.formatHashrateCompact
 import com.example.ui.components.HashrateChart
 import com.example.ui.components.PerThreadLoadStrip
@@ -103,12 +100,9 @@ fun NodeConsoleScreen(
     onToggleMining: () -> Unit,
     onOpenChainSwitcher: () -> Unit,
     onOpenWalletDialog: () -> Unit,
-    onOpenClaimDialog: () -> Unit,
     onOpenPoolPayoutDialog: () -> Unit,
     onRefreshStats: () -> Unit,
     onThreadCountChange: (Int) -> Unit,
-    onClaimModeChange: (ClaimMode) -> Unit,
-    onAutoClaimThresholdChange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -260,17 +254,17 @@ fun NodeConsoleScreen(
                                     } else {
                                         when (chain.protocol) {
                                             ChainProtocol.HIMEX_POOL_V1 ->
-                                                "Real ${chain.symbol} PoW & direct on-chain /mining/claim active"
+                                                "Real ${chain.symbol} PoW • Direct auto-payout to wallet"
                                             ChainProtocol.STRATUM_V1_TCP -> {
                                                 val poolTag = if (chain.endpointUrl.contains("unmineable", ignoreCase = true)) {
                                                     "unMineable ${chain.symbol} payout"
                                                 } else {
                                                     chain.stratumPassword
                                                 }
-                                                "Real ${chain.algorithm.label} Stratum pool ($poolTag) • Auto-payout to wallet"
+                                                "Real ${chain.algorithm.label} Stratum ($poolTag) • Auto-payout"
                                             }
                                             ChainProtocol.EVM_GETWORK_RPC ->
-                                                "Real EVM eth_getWork PoW node active"
+                                                "Real EVM eth_getWork PoW • Auto-payout"
                                         }
                                     },
                                     style = MaterialTheme.typography.labelSmall,
@@ -425,7 +419,7 @@ fun NodeConsoleScreen(
                                     )
                                 }
                                 Column {
-                                    Text("${chain.symbol} Payout & Claim", style = MaterialTheme.typography.titleMedium)
+                                    Text("${chain.symbol} Auto Payout & Rate", style = MaterialTheme.typography.titleMedium)
                                     Text(
                                         text = if (hasValidWallet) {
                                             "${walletAddr.take(10)}...${walletAddr.takeLast(8)}"
@@ -516,18 +510,86 @@ fun NodeConsoleScreen(
                                 )
                             }
 
+                            // Live Coin Claim Per Second readout (all blockchains)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MiningEmeraldContainer.copy(alpha = 0.55f))
+                                    .border(1.dp, MiningEmerald.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Bolt,
+                                            contentDescription = null,
+                                            tint = MiningEmerald,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "LIVE COIN CLAIM / SEC",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MiningEmerald
+                                        )
+                                    }
+                                    Text(
+                                        text = "AUTO PAYOUT",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accent
+                                    )
+                                }
+
+                                Text(
+                                    text = formatCoinPerSec(telemetry.liveCoinPerSec, chain.symbol),
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = TextPrimary,
+                                    modifier = Modifier.testTag("live_coin_per_sec_text")
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Session: +${formatCoinAmountCompact(telemetry.sessionEarnedCoin)} ${chain.symbol}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        color = RewardAmber
+                                    )
+                                    val perHour = telemetry.liveCoinPerSec * 3600.0
+                                    Text(
+                                        text = "${formatCoinAmountCompact(perHour)}/hr",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        color = TextSecondary
+                                    )
+                                }
+
+                                if (telemetry.estCoinPerSec != null && telemetry.estCoinPerSec > 0.0) {
+                                    Text(
+                                        text = "Est. from live hashrate: ${formatCoinPerSec(telemetry.estCoinPerSec, chain.symbol)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        color = HimexCyan
+                                    )
+                                }
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
-                                    onClick = {
-                                        if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) {
-                                            onOpenClaimDialog()
-                                        } else {
-                                            onOpenPoolPayoutDialog()
-                                        }
-                                    },
+                                    onClick = onOpenPoolPayoutDialog,
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = RewardAmberContainer,
@@ -537,17 +599,11 @@ fun NodeConsoleScreen(
                                         .weight(1f)
                                         .height(48.dp)
                                         .border(1.dp, RewardAmber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                        .testTag("claim_rewards_button")
+                                        .testTag("auto_payouts_button")
                                 ) {
                                     Icon(Icons.Default.Redeem, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) {
-                                            "Claim ${chain.symbol}"
-                                        } else {
-                                            "Pool Payouts"
-                                        }
-                                    )
+                                    Text("Auto Payouts")
                                 }
 
                                 if (chain.explorerUrl.isNotBlank()) {
@@ -645,57 +701,6 @@ fun NodeConsoleScreen(
                                     inactiveTrackColor = ObsidianBorder
                                 )
                             )
-                        }
-
-                        if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(Icons.Default.Bolt, contentDescription = null, tint = MiningEmerald, modifier = Modifier.size(18.dp))
-                                    Text("Reward Claim Mode", style = MaterialTheme.typography.titleMedium)
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    ClaimMode.entries.forEach { mode ->
-                                        val selected = state.settings.claimMode == mode
-                                        FilterChip(
-                                            selected = selected,
-                                            onClick = { onClaimModeChange(mode) },
-                                            label = { Text(mode.displayLabel) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = MiningEmeraldContainer,
-                                                selectedLabelColor = MiningEmerald
-                                            ),
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-
-                                if (state.settings.claimMode == ClaimMode.MANUAL) {
-                                    Text(
-                                        text = "Auto-Claim Pending Threshold",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = TextSecondary
-                                    )
-                                    val thresholds = listOf("" to "Off", "1" to "1 HMX", "10" to "10 HMX", "50" to "50 HMX", "100" to "100 HMX")
-                                    Row(
-                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        thresholds.forEach { (value, label) ->
-                                            FilterChip(
-                                                selected = state.settings.autoClaimThresholdHmx == value,
-                                                onClick = { onAutoClaimThresholdChange(value) },
-                                                label = { Text(label) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }

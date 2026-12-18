@@ -32,9 +32,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -68,6 +66,8 @@ import com.example.model.ChainProtocol
 import com.example.model.HashAlgorithm
 import com.example.model.MinerStats
 import com.example.model.WalletAddressKind
+import com.example.service.formatCoinAmountCompact
+import com.example.service.formatCoinPerSec
 import com.example.ui.theme.AlertCoral
 import com.example.ui.theme.HimexCyan
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -166,97 +166,13 @@ fun WalletSetupDialog(
 }
 
 @Composable
-fun ClaimRewardDialog(
-    chainSymbol: String,
-    pendingBalance: String,
-    isClaiming: Boolean,
-    onDismiss: () -> Unit,
-    onClaim: (String?) -> Unit
-) {
-    var claimFull by remember { mutableStateOf(true) }
-    var customAmount by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = { if (!isClaiming) onDismiss() },
-        containerColor = ObsidianSurface,
-        title = {
-            Text("Claim $chainSymbol Rewards", style = MaterialTheme.typography.titleLarge)
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Surface(
-                    color = ObsidianSurfaceHigh,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Pending Claimable", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                        Text(
-                            text = "$pendingBalance $chainSymbol",
-                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = RewardAmber
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = claimFull,
-                        onClick = { claimFull = true },
-                        label = { Text("Full Balance") }
-                    )
-                    FilterChip(
-                        selected = !claimFull,
-                        onClick = { claimFull = false },
-                        label = { Text("Custom Amount") }
-                    )
-                }
-
-                if (!claimFull) {
-                    OutlinedTextField(
-                        value = customAmount,
-                        onValueChange = { customAmount = it },
-                        label = { Text("Amount ($chainSymbol)") },
-                        placeholder = { Text("e.g. 50.0") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = !isClaiming && (claimFull || customAmount.isNotBlank()),
-                onClick = { onClaim(if (claimFull) null else customAmount.trim()) },
-                colors = ButtonDefaults.buttonColors(containerColor = RewardAmber, contentColor = ObsidianBg)
-            ) {
-                if (isClaiming) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = ObsidianBg)
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text("Submit Claim")
-            }
-        },
-        dismissButton = {
-            TextButton(enabled = !isClaiming, onClick = onDismiss) {
-                Text("Close")
-            }
-        }
-    )
-}
-
-@Composable
 fun PoolPayoutDialog(
     chain: ChainProfile,
     walletAddress: String,
     stats: MinerStats,
+    liveCoinPerSec: Double,
+    estCoinPerSec: Double?,
+    sessionEarnedCoin: Double,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -274,12 +190,16 @@ fun PoolPayoutDialog(
         onDismissRequest = onDismiss,
         containerColor = ObsidianSurface,
         title = {
-            Text("${chain.symbol} Pool Payouts", style = MaterialTheme.typography.titleLarge)
+            Text("${chain.symbol} Auto Payouts", style = MaterialTheme.typography.titleLarge)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Stratum pools automatically send ${chain.symbol} payouts to your wallet once minimum pool threshold is reached (coin flag: ${chain.stratumPassword}).",
+                    text = if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) {
+                        "Every valid ${chain.symbol} block is automatically sent directly to your 0x wallet (no manual claim or relayer key required)."
+                    } else {
+                        "Stratum pools automatically send ${chain.symbol} payouts to your wallet once the pool threshold is met."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary
                 )
@@ -290,6 +210,20 @@ fun PoolPayoutDialog(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Live Claim / sec", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                            Text(formatCoinPerSec(liveCoinPerSec, chain.symbol), fontFamily = JetBrainsMonoFontFamily, color = MiningEmerald)
+                        }
+                        if (estCoinPerSec != null && estCoinPerSec > 0.0) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Est. / sec (Hashrate)", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                                Text(formatCoinPerSec(estCoinPerSec, chain.symbol), fontFamily = JetBrainsMonoFontFamily, color = HimexCyan)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Session Earned", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                            Text("${formatCoinAmountCompact(sessionEarnedCoin)} ${chain.symbol}", fontFamily = JetBrainsMonoFontFamily, color = RewardAmber)
+                        }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Unpaid / Pending", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                             Text("${stats.pendingReward} ${chain.symbol}", fontFamily = JetBrainsMonoFontFamily, color = RewardAmber)
@@ -317,7 +251,7 @@ fun PoolPayoutDialog(
                 ) {
                     Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Pool Tracker")
+                    Text(if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) "Explorer" else "Pool Tracker")
                 }
             }
         },

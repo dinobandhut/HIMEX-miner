@@ -10,7 +10,6 @@ import com.example.model.BuiltInChains
 import com.example.model.ChainProbeResult
 import com.example.model.ChainProfile
 import com.example.model.ChainProtocol
-import com.example.model.ClaimMode
 import com.example.model.HashAlgorithm
 import com.example.model.LogLevel
 import com.example.model.MinerStats
@@ -37,9 +36,6 @@ data class MinerUiState(
     val logs: List<NodeLogEntry> = emptyList(),
     val probeResults: Map<String, ChainProbeResult> = emptyMap(),
     val isProbingChains: Boolean = false,
-    val isClaiming: Boolean = false,
-    val claimResultMessage: String? = null,
-    val claimResultSuccess: Boolean = false,
     val needsWalletPrompt: Boolean = false,
     val maxCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
 )
@@ -49,8 +45,6 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = MinerPreferencesRepository(application.applicationContext)
     private val probeResultsFlow = MutableStateFlow<Map<String, ChainProbeResult>>(emptyMap())
     private val isProbingFlow = MutableStateFlow(false)
-    private val isClaimingFlow = MutableStateFlow(false)
-    private val claimFeedbackFlow = MutableStateFlow<Pair<String?, Boolean>>(null to false)
     private val needsWalletPromptFlow = MutableStateFlow(false)
 
     val uiState: StateFlow<MinerUiState> = combine(
@@ -74,10 +68,6 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
         state.copy(probeResults = probes)
     }.combine(isProbingFlow) { state, probing ->
         state.copy(isProbingChains = probing)
-    }.combine(isClaimingFlow) { state, claiming ->
-        state.copy(isClaiming = claiming)
-    }.combine(claimFeedbackFlow) { state, (msg, ok) ->
-        state.copy(claimResultMessage = msg, claimResultSuccess = ok)
     }.combine(needsWalletPromptFlow) { state, prompt ->
         state.copy(needsWalletPrompt = prompt)
     }.stateIn(
@@ -96,9 +86,7 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
                 beneficiaryAddress = wallet,
                 resumeIfRunning = false,
                 threads = initial.threadCount,
-                claimMode = initial.claimMode,
-                workerName = initial.workerName,
-                autoClaimThresholdHmx = initial.autoClaimThresholdHmx
+                workerName = initial.workerName
             )
             probeAllChains()
         }
@@ -127,9 +115,7 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
             chain = current.activeChain,
             beneficiaryAddress = addr,
             threads = current.settings.threadCount,
-            claimMode = current.settings.claimMode,
-            workerName = current.settings.workerName,
-            autoClaimThresholdHmx = current.settings.autoClaimThresholdHmx
+            workerName = current.settings.workerName
         )
         if (current.settings.foregroundServiceEnabled) {
             MiningForegroundService.start(getApplication())
@@ -165,26 +151,6 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setAutoClaimThresholdHmx(threshold: String) {
-        viewModelScope.launch {
-            repository.setAutoClaimThresholdHmx(threshold)
-            val current = uiState.value
-            val label = if (threshold.isBlank()) "Off" else "$threshold HMX"
-            NodeMiningEngine.appendLog(current.activeChain.symbol, LogLevel.INFO, "Auto-claim threshold set to: $label")
-            if (current.telemetry.isRunning && NodeMiningEngine.isWalletValidForChain(current.activeWalletAddress, current.activeChain)) {
-                NodeMiningEngine.stopMining(logStop = false)
-                NodeMiningEngine.startMining(
-                    chain = current.activeChain,
-                    beneficiaryAddress = current.activeWalletAddress,
-                    threads = current.settings.threadCount,
-                    claimMode = current.settings.claimMode,
-                    workerName = current.settings.workerName,
-                    autoClaimThresholdHmx = threshold
-                )
-            }
-        }
-    }
-
     fun selectChain(chain: ChainProfile) {
         viewModelScope.launch {
             repository.setSelectedChainId(chain.id)
@@ -195,9 +161,7 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
                 beneficiaryAddress = wallet,
                 resumeIfRunning = true,
                 threads = latestSettings.threadCount,
-                claimMode = latestSettings.claimMode,
-                workerName = latestSettings.workerName,
-                autoClaimThresholdHmx = latestSettings.autoClaimThresholdHmx
+                workerName = latestSettings.workerName
             )
         }
     }
@@ -214,9 +178,7 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
                     beneficiaryAddress = wallet,
                     resumeIfRunning = uiState.value.telemetry.isRunning,
                     threads = updatedSettings.threadCount,
-                    claimMode = updatedSettings.claimMode,
-                    workerName = updatedSettings.workerName,
-                    autoClaimThresholdHmx = updatedSettings.autoClaimThresholdHmx
+                    workerName = updatedSettings.workerName
                 )
             }
             probeSingleChain(updatedChain)
@@ -234,32 +196,7 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
                     chain = current.activeChain,
                     beneficiaryAddress = current.activeWalletAddress,
                     threads = clamped,
-                    claimMode = current.settings.claimMode,
-                    workerName = current.settings.workerName,
-                    autoClaimThresholdHmx = current.settings.autoClaimThresholdHmx
-                )
-            }
-        }
-    }
-
-    fun setClaimMode(mode: ClaimMode) {
-        viewModelScope.launch {
-            repository.setClaimMode(mode)
-            val current = uiState.value
-            NodeMiningEngine.appendLog(
-                current.activeChain.symbol,
-                LogLevel.INFO,
-                "Claim mode switched to ${mode.displayLabel} (${mode.wireValue})"
-            )
-            if (current.telemetry.isRunning && NodeMiningEngine.isWalletValidForChain(current.activeWalletAddress, current.activeChain)) {
-                NodeMiningEngine.stopMining(logStop = false)
-                NodeMiningEngine.startMining(
-                    chain = current.activeChain,
-                    beneficiaryAddress = current.activeWalletAddress,
-                    threads = current.settings.threadCount,
-                    claimMode = mode,
-                    workerName = current.settings.workerName,
-                    autoClaimThresholdHmx = current.settings.autoClaimThresholdHmx
+                    workerName = current.settings.workerName
                 )
             }
         }
@@ -279,30 +216,6 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshStats() {
         val current = uiState.value
         NodeMiningEngine.refreshStatsAsync(current.activeChain, current.activeWalletAddress)
-    }
-
-    fun claimRewards(amountHmx: String?) {
-        val current = uiState.value
-        if (isClaimingFlow.value) return
-        viewModelScope.launch {
-            isClaimingFlow.value = true
-            claimFeedbackFlow.value = null to false
-            val res = NodeMiningEngine.claimPendingRewards(
-                chain = current.activeChain,
-                beneficiaryAddress = current.activeWalletAddress,
-                amountHmx = amountHmx
-            )
-            res.onSuccess { msg ->
-                claimFeedbackFlow.value = "Claim submitted: $msg" to true
-            }.onFailure { err ->
-                claimFeedbackFlow.value = (err.message ?: "Claim failed") to false
-            }
-            isClaimingFlow.value = false
-        }
-    }
-
-    fun clearClaimFeedback() {
-        claimFeedbackFlow.value = null to false
     }
 
     fun addCustomChain(

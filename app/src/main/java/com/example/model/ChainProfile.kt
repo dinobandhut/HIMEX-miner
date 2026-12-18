@@ -20,11 +20,6 @@ enum class HashAlgorithm(val label: String) {
     DOUBLE_SHA256("Double SHA-256")
 }
 
-enum class ClaimMode(val wireValue: String, val displayLabel: String) {
-    MANUAL("manual", "Manual Claim"),
-    AUTO("auto", "Auto Per Block")
-}
-
 enum class WalletAddressKind(val hint: String) {
     EVM_0X("42-char 0x EVM address"),
     BTC_BECH32_OR_BASE58("Bitcoin address (bc1..., 1..., or 3...)"),
@@ -301,6 +296,12 @@ data class MiningTelemetryState(
     val uptimeSeconds: Long = 0L,
     val latencyMs: Long = 0L,
     val lastErrorMessage: String? = null,
+    val liveCoinPerSec: Double = 0.0,
+    val estCoinPerSec: Double? = null,
+    val sessionEarnedCoin: Double = 0.0,
+    val chainCoinPerSecMap: Map<String, Double> = emptyMap(),
+    val chainEarnedMap: Map<String, Double> = emptyMap(),
+    val lastCoinRateUpdateMs: Long = 0L,
     val threadHashratesHs: List<Double> = emptyList(),
     val hashrateHistory: List<HashrateSample> = emptyList()
 )

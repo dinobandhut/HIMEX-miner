@@ -48,7 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.example.model.BuiltInChains
 import com.example.model.ChainProbeResult
 import com.example.model.ChainProfile
-import com.example.model.ChainProtocol
+import com.example.service.formatCoinPerSec
 import com.example.ui.theme.AlertCoral
 import com.example.ui.theme.HimexCyan
 import com.example.ui.theme.HimexCyanContainer
@@ -95,7 +95,7 @@ fun MultiChainScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Mineable Chains", style = MaterialTheme.typography.headlineMedium)
                         Text(
-                            "Verified real PoW networks with direct claiming or pool auto-payouts",
+                            "Auto-payout PoW networks with live coin/sec tracking",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary
                         )
@@ -118,11 +118,20 @@ fun MultiChainScreen(
                 val probe = state.probeResults[chain.id]
                 val isBuiltIn = BuiltInChains.defaults.any { it.id == chain.id }
 
+                val liveRate = if (isActive) {
+                    state.telemetry.liveCoinPerSec
+                } else {
+                    state.telemetry.chainCoinPerSecMap[chain.id] ?: 0.0
+                }
+                val estRate = if (isActive) state.telemetry.estCoinPerSec else null
+
                 ChainProfileCard(
                     chain = chain,
                     isActive = isActive,
                     isBuiltIn = isBuiltIn,
                     probe = probe,
+                    liveCoinPerSec = liveRate,
+                    estCoinPerSec = estRate,
                     onSelect = { onSelectChain(chain) },
                     onProbe = { onProbeSingle(chain) },
                     onEdit = { onEditChainEndpoint(chain) },
@@ -159,6 +168,8 @@ private fun ChainProfileCard(
     isActive: Boolean,
     isBuiltIn: Boolean,
     probe: ChainProbeResult?,
+    liveCoinPerSec: Double,
+    estCoinPerSec: Double?,
     onSelect: () -> Unit,
     onProbe: () -> Unit,
     onEdit: () -> Unit,
@@ -293,14 +304,47 @@ private fun ChainProfileCard(
                         color = accent
                     )
                     Text(
-                        text = if (chain.protocol == ChainProtocol.HIMEX_POOL_V1) {
-                            "CLAIMABLE ON-CHAIN"
-                        } else {
-                            "REAL POOL PAYOUT"
-                        },
+                        text = "AUTO PAYOUT",
                         style = MaterialTheme.typography.labelSmall,
                         color = MiningEmerald
                     )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Live Claim / sec",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = formatCoinPerSec(liveCoinPerSec, chain.symbol),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = if (liveCoinPerSec > 0.0) MiningEmerald else TextPrimary
+                    )
+                }
+                if (estCoinPerSec != null && estCoinPerSec > 0.0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Est. (Hashrate)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = formatCoinPerSec(estCoinPerSec, chain.symbol),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = HimexCyan
+                        )
+                    }
                 }
                 Text(
                     text = chain.endpointUrl,

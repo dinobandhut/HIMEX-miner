@@ -204,10 +204,9 @@ fun PerThreadLoadStrip(
                             .border(1.dp, ObsidianBorder.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
                             .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
                                 text = "T${idx + 1}",
@@ -218,7 +217,7 @@ fun PerThreadLoadStrip(
                             )
                             Text(
                                 text = formatHashrateCompact(rate),
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                                 color = accentColor,
                                 maxLines = 1,
                                 softWrap = false

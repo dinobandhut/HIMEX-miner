@@ -62,7 +62,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.ChainProfile
 import com.example.ui.components.AddCustomChainDialog
-import com.example.ui.components.ClaimRewardDialog
 import com.example.ui.components.EditChainEndpointDialog
 import com.example.ui.components.PoolPayoutDialog
 import com.example.ui.components.QuickChainSwitcherSheet
@@ -112,7 +111,6 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
     var currentTab by rememberSaveable { mutableStateOf(MinerTab.CONSOLE) }
     var showChainSwitcher by rememberSaveable { mutableStateOf(false) }
     var showWalletDialog by rememberSaveable { mutableStateOf(false) }
-    var showClaimDialog by rememberSaveable { mutableStateOf(false) }
     var showPoolPayoutDialog by rememberSaveable { mutableStateOf(false) }
     var showAddChainDialog by rememberSaveable { mutableStateOf(false) }
     var chainToEditEndpoint by remember { mutableStateOf<ChainProfile?>(null) }
@@ -123,15 +121,6 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
         if (state.needsWalletPrompt) {
             showWalletDialog = true
             viewModel.dismissWalletPrompt()
-        }
-    }
-
-    LaunchedEffect(state.claimResultMessage) {
-        val msg = state.claimResultMessage
-        if (!msg.isNullOrBlank()) {
-            showClaimDialog = false
-            snackbarHostState.showSnackbar(msg)
-            viewModel.clearClaimFeedback()
         }
     }
 
@@ -287,12 +276,9 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
                             onToggleMining = { viewModel.toggleMining() },
                             onOpenChainSwitcher = { showChainSwitcher = true },
                             onOpenWalletDialog = { showWalletDialog = true },
-                            onOpenClaimDialog = { showClaimDialog = true },
                             onOpenPoolPayoutDialog = { showPoolPayoutDialog = true },
                             onRefreshStats = { viewModel.refreshStats() },
-                            onThreadCountChange = { viewModel.setThreadCount(it) },
-                            onClaimModeChange = { viewModel.setClaimMode(it) },
-                            onAutoClaimThresholdChange = { viewModel.setAutoClaimThresholdHmx(it) }
+                            onThreadCountChange = { viewModel.setThreadCount(it) }
                         )
 
                         MinerTab.CHAINS -> MultiChainScreen(
@@ -345,21 +331,14 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
         )
     }
 
-    if (showClaimDialog) {
-        ClaimRewardDialog(
-            chainSymbol = state.activeChain.symbol,
-            pendingBalance = state.stats.pendingReward,
-            isClaiming = state.isClaiming,
-            onDismiss = { showClaimDialog = false },
-            onClaim = { amount -> viewModel.claimRewards(amount) }
-        )
-    }
-
     if (showPoolPayoutDialog) {
         PoolPayoutDialog(
             chain = state.activeChain,
             walletAddress = state.activeWalletAddress,
             stats = state.stats,
+            liveCoinPerSec = state.telemetry.liveCoinPerSec,
+            estCoinPerSec = state.telemetry.estCoinPerSec,
+            sessionEarnedCoin = state.telemetry.sessionEarnedCoin,
             onRefresh = { viewModel.refreshStats() },
             onDismiss = { showPoolPayoutDialog = false }
         )

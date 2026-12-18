@@ -12,7 +12,6 @@ import com.example.crypto.Keccak256
 import com.example.model.BuiltInChains
 import com.example.model.ChainProfile
 import com.example.model.ChainProtocol
-import com.example.model.ClaimMode
 import com.example.model.HashAlgorithm
 import com.example.model.WalletAddressKind
 import kotlinx.coroutines.flow.Flow
@@ -26,10 +25,8 @@ data class MinerSettings(
     val beneficiaryAddress: String = "",
     val chainWallets: Map<String, String> = emptyMap(),
     val workerName: String = "himex_mobile",
-    val autoClaimThresholdHmx: String = "",
     val selectedChainId: String = BuiltInChains.HIMEX_MAINNET_ID,
     val threadCount: Int = 2,
-    val claimMode: ClaimMode = ClaimMode.MANUAL,
     val foregroundServiceEnabled: Boolean = true,
     val chains: List<ChainProfile> = BuiltInChains.defaults
 ) {
@@ -57,10 +54,8 @@ class MinerPreferencesRepository(private val context: Context) {
         val BENEFICIARY_ADDRESS = stringPreferencesKey("beneficiary_address")
         val CHAIN_WALLETS_JSON = stringPreferencesKey("chain_wallets_json")
         val WORKER_NAME = stringPreferencesKey("worker_name")
-        val AUTO_CLAIM_THRESHOLD = stringPreferencesKey("auto_claim_threshold")
         val SELECTED_CHAIN_ID = stringPreferencesKey("selected_chain_id")
         val THREAD_COUNT = intPreferencesKey("thread_count")
-        val CLAIM_MODE = stringPreferencesKey("claim_mode")
         val FOREGROUND_SERVICE = booleanPreferencesKey("foreground_service")
         val CUSTOM_CHAINS_JSON = stringPreferencesKey("custom_chains_json")
         val OVERRIDE_ENDPOINTS_JSON = stringPreferencesKey("override_endpoints_json")
@@ -109,20 +104,13 @@ class MinerPreferencesRepository(private val context: Context) {
 
         val maxCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val threads = (prefs[Keys.THREAD_COUNT] ?: 2).coerceIn(1, maxCores)
-        val mode = if (prefs[Keys.CLAIM_MODE] == ClaimMode.AUTO.wireValue) {
-            ClaimMode.AUTO
-        } else {
-            ClaimMode.MANUAL
-        }
 
         MinerSettings(
             beneficiaryAddress = prefs[Keys.BENEFICIARY_ADDRESS].orEmpty(),
             chainWallets = chainWallets,
             workerName = prefs[Keys.WORKER_NAME]?.takeIf { it.isNotBlank() } ?: "himex_mobile",
-            autoClaimThresholdHmx = prefs[Keys.AUTO_CLAIM_THRESHOLD].orEmpty(),
             selectedChainId = selectedId,
             threadCount = threads,
-            claimMode = mode,
             foregroundServiceEnabled = prefs[Keys.FOREGROUND_SERVICE] ?: true,
             chains = mergedChains
         )
@@ -145,10 +133,6 @@ class MinerPreferencesRepository(private val context: Context) {
         context.minerDataStore.edit { it[Keys.WORKER_NAME] = clean }
     }
 
-    suspend fun setAutoClaimThresholdHmx(threshold: String) {
-        context.minerDataStore.edit { it[Keys.AUTO_CLAIM_THRESHOLD] = threshold.trim() }
-    }
-
     suspend fun setSelectedChainId(chainId: String) {
         context.minerDataStore.edit { it[Keys.SELECTED_CHAIN_ID] = chainId }
     }
@@ -156,10 +140,6 @@ class MinerPreferencesRepository(private val context: Context) {
     suspend fun setThreadCount(threads: Int) {
         val maxCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         context.minerDataStore.edit { it[Keys.THREAD_COUNT] = threads.coerceIn(1, maxCores) }
-    }
-
-    suspend fun setClaimMode(mode: ClaimMode) {
-        context.minerDataStore.edit { it[Keys.CLAIM_MODE] = mode.wireValue }
     }
 
     suspend fun setForegroundServiceEnabled(enabled: Boolean) {

@@ -5,7 +5,6 @@ import com.example.model.BuiltInChains
 import com.example.model.ChainProbeResult
 import com.example.model.ChainProfile
 import com.example.model.ChainProtocol
-import com.example.model.ClaimMode
 import com.example.model.HashAlgorithm
 import com.example.model.HashrateSample
 import com.example.model.LogLevel
@@ -91,6 +90,19 @@ object NodeMiningEngine {
     private var threadCounters: Array<AtomicLong> = emptyArray()
     private var sessionStartMs: Long = 0L
     private var lastLoggedHimexEpoch: String? = null
+    @Volatile
+    private var activeBeneficiary: String = ""
+    @Volatile
+    private var himexCurrentReward: Double = 0.0
+    @Volatile
+    private var himexCurrentTarget: BigInteger? = null
+    @Volatile
+    private var sessionBaselineTotal: Double? = null
+    @Volatile
+    private var sessionBalanceDeltaEarned: Double = 0.0
+    @Volatile
+    private var sessionDirectRewardEarned: Double = 0.0
+    private val twoPow256 = BigDecimal(BigInteger.ONE.shiftLeft(256))
 
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
@@ -99,17 +111,21 @@ object NodeMiningEngine {
         beneficiaryAddress: String,
         resumeIfRunning: Boolean = true,
         threads: Int = 2,
-        claimMode: ClaimMode = ClaimMode.MANUAL,
-        workerName: String = "himex_mobile",
-        autoClaimThresholdHmx: String = ""
+        workerName: String = "himex_mobile"
     ) {
         val wasRunning = running
         if (wasRunning) {
             stopMining(logStop = false)
         }
         _activeChain.value = chain
+        activeBeneficiary = beneficiaryAddress.trim()
         _minerStats.value = MinerStats()
         lastLoggedHimexEpoch = null
+        himexCurrentReward = 0.0
+        himexCurrentTarget = null
+        sessionBaselineTotal = null
+        sessionBalanceDeltaEarned = 0.0
+        sessionDirectRewardEarned = 0.0
         _telemetry.update {
             it.copy(
                 activeEpochOrBlock = "--",
@@ -120,6 +136,9 @@ object NodeMiningEngine {
                 hashrateHistory = emptyList(),
                 currentHashrateHs = 0.0,
                 averageHashrateHs = 0.0,
+                liveCoinPerSec = it.chainCoinPerSecMap[chain.id] ?: 0.0,
+                estCoinPerSec = null,
+                sessionEarnedCoin = it.chainEarnedMap[chain.id] ?: 0.0,
                 lastErrorMessage = null
             )
         }
@@ -132,7 +151,7 @@ object NodeMiningEngine {
             refreshStatsAsync(chain, beneficiaryAddress)
         }
         if (wasRunning && resumeIfRunning && isWalletValidForChain(beneficiaryAddress, chain)) {
-            startMining(chain, beneficiaryAddress, threads, claimMode, workerName, autoClaimThresholdHmx)
+            startMining(chain, beneficiaryAddress, threads, workerName)
         }
     }
 
@@ -150,9 +169,7 @@ object NodeMiningEngine {
         chain: ChainProfile,
         beneficiaryAddress: String,
         threads: Int,
-        claimMode: ClaimMode,
-        workerName: String = "himex_mobile",
-        autoClaimThresholdHmx: String = ""
+        workerName: String = "himex_mobile"
     ) {
         if (running) return
         val cleanAddress = beneficiaryAddress.trim()
@@ -164,23 +181,34 @@ object NodeMiningEngine {
         }
 
         _activeChain.value = chain
+        activeBeneficiary = cleanAddress
         running = true
         lastLoggedHimexEpoch = null
         sessionTotalHashes.set(0L)
+        sessionBaselineTotal = null
+        sessionBalanceDeltaEarned = 0.0
+        sessionDirectRewardEarned = 0.0
         val safeThreads = threads.coerceIn(1, Runtime.getRuntime().availableProcessors().coerceAtLeast(1))
         threadCounters = Array(safeThreads) { AtomicLong(0L) }
         sessionStartMs = System.currentTimeMillis()
 
+        val prevCoinPerSecMap = _telemetry.value.chainCoinPerSecMap
+        val prevEarnedMap = _telemetry.value.chainEarnedMap
+
         _telemetry.value = MiningTelemetryState(
             status = MiningStatus.CONNECTING,
             isRunning = true,
+            chainCoinPerSecMap = prevCoinPerSecMap,
+            chainEarnedMap = prevEarnedMap,
             threadHashratesHs = List(safeThreads) { 0.0 }
         )
+
+        refreshStatsAsync(chain, cleanAddress)
 
         appendLog(
             chain.symbol,
             LogLevel.INFO,
-            "Starting ${chain.name} (${chain.symbol}) node miner with $safeThreads threads | Algorithm: ${chain.algorithm.label}"
+            "Starting ${chain.name} (${chain.symbol}) auto-payout node with $safeThreads threads | Algorithm: ${chain.algorithm.label}"
         )
 
         startTelemetryTicker(safeThreads)
@@ -192,9 +220,7 @@ object NodeMiningEngine {
                         ChainProtocol.HIMEX_POOL_V1 -> runHimexMiningCycle(
                             chain = chain,
                             beneficiaryAddress = cleanAddress,
-                            threads = safeThreads,
-                            claimMode = claimMode,
-                            autoClaimThresholdHmx = autoClaimThresholdHmx
+                            threads = safeThreads
                         )
                         ChainProtocol.STRATUM_V1_TCP -> runStratumV1Cycle(chain, cleanAddress, workerName, safeThreads)
                         ChainProtocol.EVM_GETWORK_RPC -> runEvmGetWorkCycle(chain, cleanAddress, safeThreads)
@@ -222,6 +248,7 @@ object NodeMiningEngine {
                 status = MiningStatus.IDLE,
                 isRunning = false,
                 currentHashrateHs = 0.0,
+                estCoinPerSec = null,
                 lastErrorMessage = null,
                 threadHashratesHs = emptyList()
             )
@@ -262,14 +289,41 @@ object NodeMiningEngine {
                     delta / elapsedSec
                 }
 
+                val active = _activeChain.value
+                val earnedTotal = maxOf(sessionBalanceDeltaEarned, sessionDirectRewardEarned)
+                val liveRatePerSec = if (totalUptimeSec > 0L && earnedTotal > 0.0) {
+                    earnedTotal / totalUptimeSec.toDouble()
+                } else {
+                    0.0
+                }
+                val estRatePerSec = if (active.protocol == ChainProtocol.HIMEX_POOL_V1) {
+                    computeHimexEstimatedCoinPerSec(instantHs)
+                } else {
+                    null
+                }
+
+                // Poll live pool/wallet balance every 15s while mining to keep coin/s accurate
+                if (totalUptimeSec % 15L == 0L && isWalletValidForChain(activeBeneficiary, active)) {
+                    refreshStatsAsync(active, activeBeneficiary)
+                }
+
                 _telemetry.update { prev ->
                     val updatedHistory = (prev.hashrateHistory + HashrateSample(now, instantHs)).takeLast(60)
+                    val displayRate = liveRatePerSec
+                    val updatedCoinRates = prev.chainCoinPerSecMap + (active.id to displayRate)
+                    val updatedEarned = prev.chainEarnedMap + (active.id to earnedTotal)
                     prev.copy(
                         currentHashrateHs = instantHs,
                         averageHashrateHs = avgHs,
                         peakHashrateHs = peak,
                         totalHashesSession = currentTotal,
                         uptimeSeconds = totalUptimeSec,
+                        liveCoinPerSec = liveRatePerSec,
+                        estCoinPerSec = estRatePerSec,
+                        sessionEarnedCoin = earnedTotal,
+                        chainCoinPerSecMap = updatedCoinRates,
+                        chainEarnedMap = updatedEarned,
+                        lastCoinRateUpdateMs = now,
                         threadHashratesHs = perThreadHs,
                         hashrateHistory = updatedHistory
                     )
@@ -278,12 +332,27 @@ object NodeMiningEngine {
         }
     }
 
+    private fun computeHimexEstimatedCoinPerSec(hashrateHs: Double): Double? {
+        val target = himexCurrentTarget ?: return null
+        val reward = himexCurrentReward
+        if (target <= BigInteger.ZERO || reward <= 0.0 || hashrateHs <= 0.0) return null
+        return try {
+            val expectedHashesPerBlock = twoPow256.divide(BigDecimal(target), 8, RoundingMode.HALF_UP)
+            if (expectedHashesPerBlock <= BigDecimal.ZERO) null
+            else {
+                val blocksPerSec = BigDecimal.valueOf(hashrateHs)
+                    .divide(expectedHashesPerBlock, 16, RoundingMode.HALF_UP)
+                blocksPerSec.multiply(BigDecimal.valueOf(reward)).toDouble()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private suspend fun runHimexMiningCycle(
         chain: ChainProfile,
         beneficiaryAddress: String,
-        threads: Int,
-        claimMode: ClaimMode,
-        autoClaimThresholdHmx: String
+        threads: Int
     ) {
         val baseUrl = chain.endpointUrl.trimEnd('/')
         val t0 = System.currentTimeMillis()
@@ -299,15 +368,6 @@ object NodeMiningEngine {
             return
         }
 
-        val relayerEnabled = cfg.optBoolean("relayerEnabled", false)
-        val relayerAddress = cfg.optString("relayerAddress", "")
-        val hashTargetAddress =
-            if (claimMode == ClaimMode.MANUAL && relayerEnabled && relayerAddress.startsWith("0x")) {
-                relayerAddress
-            } else {
-                beneficiaryAddress
-            }
-
         val challengeHex = cfg.getString("challengeNumber")
         val targetStr = cfg.getString("miningTarget").trim()
         val target = if (targetStr.startsWith("0x", ignoreCase = true)) {
@@ -319,6 +379,9 @@ object NodeMiningEngine {
         val reward = cfg.optString("currentRewardHmx", "--")
         val minerContract = cfg.optString("minerContract", "--")
 
+        himexCurrentTarget = target
+        himexCurrentReward = reward.toDoubleOrNull() ?: 0.0
+
         _telemetry.update {
             it.copy(
                 status = MiningStatus.MINING,
@@ -326,7 +389,7 @@ object NodeMiningEngine {
                 currentBlockReward = "$reward ${chain.symbol}",
                 targetDifficultyHex = "0x${target.toString(16).take(12)}...",
                 minerContract = minerContract,
-                relayerEnabled = relayerEnabled,
+                relayerEnabled = false,
                 latencyMs = latency,
                 lastErrorMessage = null
             )
@@ -337,14 +400,14 @@ object NodeMiningEngine {
             appendLog(
                 chain.symbol,
                 LogLevel.INFO,
-                "Mining Epoch #$epoch (${claimMode.wireValue} mode) | Reward: $reward ${chain.symbol} | RTT ${latency}ms"
+                "Mining Epoch #$epoch (auto payout) | Reward: $reward ${chain.symbol} | RTT ${latency}ms"
             )
         }
 
         // Refresh epoch every 15s to prevent mining on stale challenges
         val winnerNonce = mineParallel84(
             challengeHex = challengeHex,
-            hashAddress = hashTargetAddress,
+            hashAddress = beneficiaryAddress,
             target = target,
             threads = threads,
             algorithm = chain.algorithm,
@@ -353,43 +416,24 @@ object NodeMiningEngine {
 
         if (winnerNonce != null && running) {
             _telemetry.update { it.copy(sharesFound = it.sharesFound + 1) }
-            appendLog(chain.symbol, LogLevel.SUCCESS, "Found valid PoW nonce=$winnerNonce! Submitting...")
+            appendLog(chain.symbol, LogLevel.SUCCESS, "Found valid PoW nonce=$winnerNonce! Submitting (auto payout)...")
             val res = withContext(Dispatchers.IO) {
                 submitHimexSolution(
                     baseUrl = baseUrl,
                     beneficiary = beneficiaryAddress,
                     nonce = winnerNonce.toString(),
                     poolAddress = minerContract,
-                    mode = claimMode.wireValue
+                    mode = "auto"
                 )
             }
-            if (claimMode == ClaimMode.MANUAL && res.optBoolean("credited", false)) {
-                val creditedAmount = res.optString("rewardHmx", reward)
-                val pendingStr = res.optString("pendingRewardHmx", "0")
-                _telemetry.update { it.copy(sharesAccepted = it.sharesAccepted + 1) }
-                appendLog(
-                    chain.symbol,
-                    LogLevel.SUCCESS,
-                    "REAL REWARD CREDITED +$creditedAmount ${chain.symbol} | Pending Claimable: $pendingStr ${chain.symbol}"
-                )
-                refreshStatsAsync(chain, beneficiaryAddress)
-
-                val thresholdDec = autoClaimThresholdHmx.toBigDecimalOrNull()
-                val pendingDec = pendingStr.toBigDecimalOrNull()
-                if (thresholdDec != null && thresholdDec > BigDecimal.ZERO &&
-                    pendingDec != null && pendingDec >= thresholdDec
-                ) {
-                    appendLog(
-                        chain.symbol,
-                        LogLevel.INFO,
-                        "Pending $pendingStr >= auto-claim threshold $thresholdDec ${chain.symbol}. Claiming to wallet..."
-                    )
-                    claimPendingRewards(chain, beneficiaryAddress, null)
+            if (res.has("txHash") || res.optBoolean("success", false)) {
+                val paidAmount = res.optString("rewardHmx", reward).toDoubleOrNull() ?: himexCurrentReward
+                if (paidAmount > 0.0) {
+                    sessionDirectRewardEarned += paidAmount
                 }
-            } else if (res.has("txHash") || res.optBoolean("success", false)) {
                 _telemetry.update { it.copy(sharesAccepted = it.sharesAccepted + 1) }
                 val tx = res.optString("txHash", res.optString("message", "Submitted"))
-                appendLog(chain.symbol, LogLevel.SUCCESS, "REAL REWARD SENT! Tx: $tx")
+                appendLog(chain.symbol, LogLevel.SUCCESS, "AUTO PAYOUT SENT (+$paidAmount ${chain.symbol})! Tx: $tx")
                 refreshStatsAsync(chain, beneficiaryAddress)
             } else {
                 _telemetry.update { it.copy(sharesRejected = it.sharesRejected + 1) }
@@ -860,6 +904,17 @@ object NodeMiningEngine {
                     }
                 }
                 _minerStats.value = updated
+                if (running && chain.id == _activeChain.value.id) {
+                    val observedTotal = extractObservedRewardTotal(chain, updated)
+                    if (observedTotal != null) {
+                        val baseline = sessionBaselineTotal
+                        if (baseline == null) {
+                            sessionBaselineTotal = observedTotal
+                        } else if (observedTotal > baseline) {
+                            sessionBalanceDeltaEarned = observedTotal - baseline
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 _minerStats.update {
                     it.copy(
@@ -868,6 +923,28 @@ object NodeMiningEngine {
                     )
                 }
             }
+        }
+    }
+
+    private fun extractObservedRewardTotal(chain: ChainProfile, stats: MinerStats): Double? {
+        fun parse(s: String): Double? = s.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+        return when (chain.protocol) {
+            ChainProtocol.HIMEX_POOL_V1 -> {
+                val wallet = parse(stats.walletBalance)
+                val claimed = parse(stats.totalClaimed) ?: 0.0
+                if (wallet == null && stats.totalClaimed == "0.0000") null else (wallet ?: 0.0) + claimed
+            }
+            ChainProtocol.STRATUM_V1_TCP -> {
+                val unpaid = parse(stats.pendingReward) ?: 0.0
+                val bal = parse(stats.walletBalance) ?: 0.0
+                val paid = parse(stats.totalClaimed) ?: 0.0
+                if (parse(stats.pendingReward) == null && parse(stats.walletBalance) == null && parse(stats.totalClaimed) == null) {
+                    null
+                } else {
+                    unpaid + bal + paid
+                }
+            }
+            ChainProtocol.EVM_GETWORK_RPC -> parse(stats.walletBalance)
         }
     }
 
@@ -952,58 +1029,6 @@ object NodeMiningEngine {
     private fun formatPoolNumber(value: Double): String {
         if (value <= 0.0) return "0.0000"
         return String.format(Locale.US, "%.6f", value).trimEnd('0').trimEnd('.')
-    }
-
-    suspend fun claimPendingRewards(
-        chain: ChainProfile,
-        beneficiaryAddress: String,
-        amountHmx: String? = null
-    ): Result<String> {
-        if (chain.protocol != ChainProtocol.HIMEX_POOL_V1) {
-            return Result.failure(
-                IllegalStateException("${chain.symbol} payouts are automatically dispatched by the pool once threshold is met. Open Pool Payout Tracker to inspect.")
-            )
-        }
-        if (!Keccak256.isValidEvmAddress(beneficiaryAddress.trim())) {
-            return Result.failure(IllegalArgumentException("Enter a valid 0x wallet address first."))
-        }
-        return withContext(Dispatchers.IO) {
-            try {
-                val baseUrl = chain.endpointUrl.trimEnd('/')
-                val bodyJson = JSONObject().put("beneficiary", beneficiaryAddress.trim())
-                if (!amountHmx.isNullOrBlank()) {
-                    bodyJson.put("amountHmx", amountHmx.trim())
-                }
-                val req = Request.Builder()
-                    .url("$baseUrl/mining/claim")
-                    .post(bodyJson.toString().toRequestBody(jsonMediaType))
-                    .build()
-
-                val resJson = http.newCall(req).execute().use { res ->
-                    val raw = res.body?.string().orEmpty()
-                    val parsed = runCatching { JSONObject(raw) }.getOrElse {
-                        JSONObject().put("error", "HTTP ${res.code}: ${raw.take(120)}")
-                    }
-                    if (!res.isSuccessful && !parsed.has("error")) {
-                        parsed.put("error", "HTTP ${res.code}")
-                    }
-                    parsed
-                }
-                if (resJson.has("error") && !resJson.optBoolean("success", false)) {
-                    val err = resJson.optString("error", "Claim failed")
-                    appendLog(chain.symbol, LogLevel.ERROR, "Claim failed: $err")
-                    Result.failure(IllegalStateException(err))
-                } else {
-                    val tx = resJson.optString("txHash", resJson.optString("message", "Claim submitted"))
-                    appendLog(chain.symbol, LogLevel.SUCCESS, "Claim dispatched on-chain: $tx")
-                    refreshStatsAsync(chain, beneficiaryAddress)
-                    Result.success(tx)
-                }
-            } catch (e: Exception) {
-                appendLog(chain.symbol, LogLevel.ERROR, "Claim error: ${e.message}")
-                Result.failure(e)
-            }
-        }
     }
 
     suspend fun probeChain(chain: ChainProfile): ChainProbeResult = withContext(Dispatchers.IO) {

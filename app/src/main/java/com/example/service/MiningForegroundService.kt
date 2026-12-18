@@ -63,11 +63,14 @@ class MiningForegroundService : Service() {
                 } else {
                     val manager = getSystemService(NotificationManager::class.java)
                     val rateStr = formatHashrateCompact(telemetry.currentHashrateHs)
+                    val coinRateText = if (telemetry.liveCoinPerSec > 0.0) {
+                        " • ${formatCoinPerSec(telemetry.liveCoinPerSec, chain.symbol)}"
+                    } else ""
                     manager.notify(
                         NOTIFICATION_ID,
                         buildNotification(
                             chainTitle = "${chain.name} (${chain.symbol})",
-                            statusLine = "${telemetry.status.label} • ${telemetry.activeEpochOrBlock}",
+                            statusLine = "${telemetry.status.label} • ${telemetry.activeEpochOrBlock}$coinRateText",
                             hashrate = rateStr
                         )
                     )
@@ -156,5 +159,25 @@ fun formatHashrateCompact(hs: Double): String {
         hs >= 1_000_000.0 -> String.format(Locale.US, "%.2f MH/s", hs / 1_000_000.0)
         hs >= 1_000.0 -> String.format(Locale.US, "%.2f KH/s", hs / 1_000.0)
         else -> String.format(Locale.US, "%.0f H/s", hs)
+    }
+}
+
+fun formatCoinPerSec(rate: Double, symbol: String): String {
+    val num = when {
+        !rate.isFinite() || rate <= 0.0 -> "0.00000000"
+        rate >= 0.01 -> String.format(Locale.US, "%.6f", rate)
+        rate >= 0.00000001 -> String.format(Locale.US, "%.8f", rate)
+        else -> String.format(Locale.US, "%.2e", rate)
+    }
+    return "$num $symbol/s"
+}
+
+fun formatCoinAmountCompact(amount: Double): String {
+    return when {
+        !amount.isFinite() || amount <= 0.0 -> "0.000000"
+        amount >= 1.0 -> String.format(Locale.US, "%.4f", amount)
+        amount >= 0.0001 -> String.format(Locale.US, "%.6f", amount)
+        amount >= 0.00000001 -> String.format(Locale.US, "%.8f", amount)
+        else -> String.format(Locale.US, "%.2e", amount)
     }
 }
