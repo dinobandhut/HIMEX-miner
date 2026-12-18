@@ -77,7 +77,7 @@ class Keccak256MiningTest {
         assertTrue(symbols.contains("HMX"))
         assertTrue(symbols.contains("BTC"))
         assertTrue(symbols.contains("BNB"))
-        assertTrue(symbols.contains("MATIC"))
+        assertTrue(symbols.contains("POL"))
         assertTrue(symbols.contains("DGB"))
         assertTrue(symbols.contains("BCH"))
         assertTrue(symbols.contains("LTC"))
@@ -94,7 +94,7 @@ class Keccak256MiningTest {
     fun moneroPoolConfigurationAndWalletValidationWorks() {
         val xmrChains = BuiltInChains.defaults.filter { it.symbol == "XMR" }
         assertEquals(2, xmrChains.size)
-        assertTrue(xmrChains.all { it.stratumPassword == "c=XMR" })
+        assertTrue(xmrChains.all { it.endpointUrl.contains("unmineable.com") })
         assertTrue(xmrChains.all { it.walletKind == com.example.model.WalletAddressKind.MONERO_XMR })
 
         val sampleMonero = "4" + "A".repeat(94)

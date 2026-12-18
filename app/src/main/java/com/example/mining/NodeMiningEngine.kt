@@ -119,7 +119,8 @@ object NodeMiningEngine {
                 relayerEnabled = false,
                 hashrateHistory = emptyList(),
                 currentHashrateHs = 0.0,
-                averageHashrateHs = 0.0
+                averageHashrateHs = 0.0,
+                lastErrorMessage = null
             )
         }
         appendLog(
@@ -156,8 +157,9 @@ object NodeMiningEngine {
         if (running) return
         val cleanAddress = beneficiaryAddress.trim()
         if (!isWalletValidForChain(cleanAddress, chain)) {
-            appendLog(chain.symbol, LogLevel.ERROR, "Invalid payout wallet. Configure a ${chain.walletKind.hint} first.")
-            _telemetry.update { it.copy(status = MiningStatus.ERROR) }
+            val msg = "Invalid payout wallet. Configure a ${chain.walletKind.hint} first."
+            appendLog(chain.symbol, LogLevel.ERROR, msg)
+            _telemetry.update { it.copy(status = MiningStatus.ERROR, lastErrorMessage = msg) }
             return
         }
 
@@ -200,8 +202,9 @@ object NodeMiningEngine {
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     break
                 } catch (e: Exception) {
-                    _telemetry.update { it.copy(status = MiningStatus.ERROR) }
-                    appendLog(chain.symbol, LogLevel.ERROR, "Node error: ${e.message ?: "Connection failed"}")
+                    val errText = e.message?.takeIf { it.isNotBlank() } ?: "Connection failed"
+                    _telemetry.update { it.copy(status = MiningStatus.ERROR, lastErrorMessage = errText) }
+                    appendLog(chain.symbol, LogLevel.ERROR, "Node error: $errText")
                     delay(5_000)
                 }
             }
@@ -219,6 +222,7 @@ object NodeMiningEngine {
                 status = MiningStatus.IDLE,
                 isRunning = false,
                 currentHashrateHs = 0.0,
+                lastErrorMessage = null,
                 threadHashratesHs = emptyList()
             )
         }
@@ -323,7 +327,8 @@ object NodeMiningEngine {
                 targetDifficultyHex = "0x${target.toString(16).take(12)}...",
                 minerContract = minerContract,
                 relayerEnabled = relayerEnabled,
-                latencyMs = latency
+                latencyMs = latency,
+                lastErrorMessage = null
             )
         }
 
@@ -510,14 +515,17 @@ object NodeMiningEngine {
             )
 
             val cleanWorker = workerName.trim()
-            val isYiimpCoinPool = chain.statsApiUrl.contains("zergpool", ignoreCase = true) ||
-                chain.statsApiUrl.contains("zpool", ignoreCase = true) ||
+            val isUnmineable = chain.endpointUrl.contains("unmineable", ignoreCase = true)
+            val isYiimpCoinPool = chain.statsApiUrl.contains("zpool", ignoreCase = true) ||
                 chain.stratumPassword.startsWith("c=", ignoreCase = true)
 
-            val fullUser = if (isYiimpCoinPool || cleanWorker.isBlank()) {
-                beneficiaryAddress
-            } else {
-                "$beneficiaryAddress.$cleanWorker"
+            val fullUser = when {
+                isUnmineable -> {
+                    val base = "${chain.symbol}:$beneficiaryAddress"
+                    if (cleanWorker.isNotBlank()) "$base.$cleanWorker" else base
+                }
+                isYiimpCoinPool || cleanWorker.isBlank() -> beneficiaryAddress
+                else -> "$beneficiaryAddress.$cleanWorker"
             }
             val basePass = chain.stratumPassword.ifBlank { "x" }
             val poolPass = if (isYiimpCoinPool && cleanWorker.isNotBlank() && !basePass.contains("ID=", ignoreCase = true)) {
@@ -544,7 +552,7 @@ object NodeMiningEngine {
             var activeMiningJob: Job? = null
 
             while (running && isActive) {
-                val line = reader.readLine() ?: throw IllegalStateException("Stratum connection closed by pool")
+                val line = reader.readLine() ?: throw IllegalStateException("Stratum connection closed by $host:$port")
                 if (line.isBlank()) continue
                 val msg = runCatching { JSONObject(line) }.getOrNull() ?: continue
 
@@ -563,8 +571,8 @@ object NodeMiningEngine {
                         appendLog(chain.symbol, LogLevel.SUCCESS, "Authorized on $host:$port for real ${chain.symbol} payouts!")
                         refreshStatsAsync(chain, beneficiaryAddress)
                     } else {
-                        val err = msg.opt("error")?.toString() ?: "Authorization rejected"
-                        appendLog(chain.symbol, LogLevel.WARN, "Stratum auth: $err")
+                        val err = msg.opt("error")?.toString() ?: "Authorization rejected by pool"
+                        throw IllegalStateException("Pool auth rejected: $err")
                     }
                 } else if (id >= 10) {
                     val accepted = msg.optBoolean("result", false)
@@ -608,7 +616,8 @@ object NodeMiningEngine {
                                 currentBlockReward = "${chain.symbol} Pool",
                                 targetDifficultyHex = "Diff $currentDifficulty",
                                 minerContract = "$host:$port",
-                                latencyMs = latency
+                                latencyMs = latency,
+                                lastErrorMessage = null
                             )
                         }
                         appendLog(chain.symbol, LogLevel.INFO, "New Stratum job=$jobId | Diff=$currentDifficulty")
@@ -874,7 +883,12 @@ object NodeMiningEngine {
             )
         }
 
-        val req = Request.Builder().url("$apiBase$address").get().build()
+        val reqUrl = if (apiBase.contains("unmineable", ignoreCase = true)) {
+            "$apiBase$address?coin=${chain.symbol}"
+        } else {
+            "$apiBase$address"
+        }
+        val req = Request.Builder().url(reqUrl).get().build()
         http.newCall(req).execute().use { res ->
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful || raw.isBlank()) {
@@ -886,8 +900,8 @@ object NodeMiningEngine {
                     isLoading = false
                 )
             }
-            val json = JSONObject(raw)
-            return if (apiBase.contains("zergpool") || apiBase.contains("zpool")) {
+            val json = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+            return if (apiBase.contains("zpool", ignoreCase = true)) {
                 val unpaid = formatPoolNumber(json.optDouble("unpaid", 0.0))
                 val balance = formatPoolNumber(json.optDouble("balance", 0.0))
                 val paidTotal = formatPoolNumber(
@@ -897,6 +911,18 @@ object NodeMiningEngine {
                 MinerStats(
                     pendingReward = unpaid,
                     totalClaimed = paidTotal,
+                    walletBalance = balance,
+                    lastUpdatedMs = System.currentTimeMillis(),
+                    isLoading = false
+                )
+            } else if (apiBase.contains("unmineable", ignoreCase = true)) {
+                val data = json.optJSONObject("data") ?: json
+                val balance = data.optString("balance", "0.0000").ifBlank { "0.0000" }
+                val pending = data.optString("balance_payable", "0.0000").ifBlank { "0.0000" }
+                val paid = data.optString("total_paid", "0.0000").ifBlank { "0.0000" }
+                MinerStats(
+                    pendingReward = pending,
+                    totalClaimed = paid,
                     walletBalance = balance,
                     lastUpdatedMs = System.currentTimeMillis(),
                     isLoading = false

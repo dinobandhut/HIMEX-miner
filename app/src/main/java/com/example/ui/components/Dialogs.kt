@@ -264,7 +264,7 @@ fun PoolPayoutDialog(
     val trackerUrl = remember(chain, walletAddress) {
         val base = chain.payoutDashboardUrl.trim()
         when {
-            base.endsWith("address=") -> "$base$walletAddress"
+            base.endsWith("address=") || base.endsWith("address/") -> "$base$walletAddress"
             base.isNotBlank() -> base
             else -> chain.explorerUrl
         }

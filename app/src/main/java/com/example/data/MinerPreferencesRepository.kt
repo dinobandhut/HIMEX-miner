@@ -93,8 +93,18 @@ class MinerPreferencesRepository(private val context: Context) {
                 .forEach { add(it) }
         }
 
-        val selectedId = prefs[Keys.SELECTED_CHAIN_ID]
-            ?.takeIf { id -> mergedChains.any { it.id == id } }
+        val rawSelectedId = prefs[Keys.SELECTED_CHAIN_ID].orEmpty()
+        val migratedSelectedId = when (rawSelectedId) {
+            "xmr-zpool-sha256", "xmr-zergpool-sha256" -> "xmr-unmineable-sha256"
+            "bnb-zergpool-sha256" -> "bnb-unmineable-sha256"
+            "polygon-zergpool-sha256" -> "polygon-unmineable-sha256"
+            "dgb-zergpool-sha256" -> "dgb-zpool-sha256"
+            "bch-zergpool-sha256" -> "bch-unmineable-sha256"
+            "ltc-zergpool-sha256" -> "ltc-zpool-sha256"
+            else -> rawSelectedId
+        }
+        val selectedId = migratedSelectedId
+            .takeIf { id -> mergedChains.any { it.id == id } }
             ?: BuiltInChains.HIMEX_MAINNET_ID
 
         val maxCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)

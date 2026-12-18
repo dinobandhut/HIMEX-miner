@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
@@ -230,33 +231,50 @@ fun NodeConsoleScreen(
                             }
 
                             // Verified Real Mining & Claim Readiness Banner
+                            val isErrorState = telemetry.status == MiningStatus.ERROR && !telemetry.lastErrorMessage.isNullOrBlank()
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(MiningEmeraldContainer.copy(alpha = 0.7f))
-                                    .border(1.dp, MiningEmerald.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isErrorState) AlertCoralContainer else MiningEmeraldContainer.copy(alpha = 0.7f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (isErrorState) AlertCoral.copy(alpha = 0.45f) else MiningEmerald.copy(alpha = 0.35f),
+                                        RoundedCornerShape(10.dp)
+                                    )
                                     .padding(horizontal = 10.dp, vertical = 8.dp)
                             ) {
                                 Icon(
-                                    Icons.Default.Verified,
+                                    imageVector = if (isErrorState) Icons.Default.ErrorOutline else Icons.Default.Verified,
                                     contentDescription = null,
-                                    tint = MiningEmerald,
+                                    tint = if (isErrorState) AlertCoral else MiningEmerald,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = when (chain.protocol) {
-                                        ChainProtocol.HIMEX_POOL_V1 ->
-                                            "Real ${chain.symbol} PoW & direct on-chain /mining/claim active"
-                                        ChainProtocol.STRATUM_V1_TCP ->
-                                            "Real ${chain.algorithm.label} Stratum pool (${chain.stratumPassword}) • Auto-payout to wallet"
-                                        ChainProtocol.EVM_GETWORK_RPC ->
-                                            "Real EVM eth_getWork PoW node active"
+                                    text = if (isErrorState) {
+                                        "Node Error: ${telemetry.lastErrorMessage}"
+                                    } else {
+                                        when (chain.protocol) {
+                                            ChainProtocol.HIMEX_POOL_V1 ->
+                                                "Real ${chain.symbol} PoW & direct on-chain /mining/claim active"
+                                            ChainProtocol.STRATUM_V1_TCP -> {
+                                                val poolTag = if (chain.endpointUrl.contains("unmineable", ignoreCase = true)) {
+                                                    "unMineable ${chain.symbol} payout"
+                                                } else {
+                                                    chain.stratumPassword
+                                                }
+                                                "Real ${chain.algorithm.label} Stratum pool ($poolTag) • Auto-payout to wallet"
+                                            }
+                                            ChainProtocol.EVM_GETWORK_RPC ->
+                                                "Real EVM eth_getWork PoW node active"
+                                        }
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MiningEmerald
+                                    color = if (isErrorState) AlertCoral else MiningEmerald
                                 )
                             }
 

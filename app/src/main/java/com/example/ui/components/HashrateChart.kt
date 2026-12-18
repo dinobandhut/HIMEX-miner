@@ -178,6 +178,8 @@ fun PerThreadLoadStrip(
     if (threadHashratesHs.isEmpty()) return
     val maxThread = threadHashratesHs.maxOfOrNull { it }?.coerceAtLeast(1.0) ?: 1.0
 
+    val rows = threadHashratesHs.withIndex().chunked(4)
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -187,50 +189,57 @@ fun PerThreadLoadStrip(
             style = MaterialTheme.typography.labelSmall,
             color = TextMuted
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            threadHashratesHs.forEachIndexed { idx, rate ->
-                val fillFraction = (rate / maxThread).toFloat().coerceIn(0.08f, 1f)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(ObsidianBg.copy(alpha = 0.7f))
-                        .border(1.dp, ObsidianBorder.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "T${idx + 1}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted
-                        )
-                        Text(
-                            text = formatHashrateCompact(rate),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accentColor
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                rowItems.forEach { (idx, rate) ->
+                    val fillFraction = (rate / maxThread).toFloat().coerceIn(0.08f, 1f)
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(ObsidianBorder)
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ObsidianBg.copy(alpha = 0.7f))
+                            .border(1.dp, ObsidianBorder.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "T${idx + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = formatHashrateCompact(rate),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accentColor,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(fillFraction)
+                                .fillMaxWidth()
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(2.dp))
-                                .background(accentColor)
-                        )
+                                .background(ObsidianBorder)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(fillFraction)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(accentColor)
+                            )
+                        }
                     }
                 }
             }
