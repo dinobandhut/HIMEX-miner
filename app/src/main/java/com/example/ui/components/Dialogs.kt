@@ -94,6 +94,7 @@ fun WalletSetupDialog(
     val placeholderText = when (activeChain.walletKind) {
         WalletAddressKind.EVM_0X -> "0x0000...0000"
         WalletAddressKind.BTC_BECH32_OR_BASE58 -> "bc1q..."
+        WalletAddressKind.MONERO_XMR -> "4... or 8..."
         WalletAddressKind.COIN_SPECIFIC -> "Your ${activeChain.symbol} address..."
     }
 

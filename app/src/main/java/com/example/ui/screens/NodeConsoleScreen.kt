@@ -74,6 +74,7 @@ import com.example.mining.NodeMiningEngine
 import com.example.model.ChainProtocol
 import com.example.model.ClaimMode
 import com.example.model.MiningStatus
+import com.example.model.WalletAddressKind
 import com.example.service.formatHashrateCompact
 import com.example.ui.components.HashrateChart
 import com.example.ui.components.PerThreadLoadStrip
@@ -534,7 +535,11 @@ fun NodeConsoleScreen(
                                 if (chain.explorerUrl.isNotBlank()) {
                                     OutlinedButton(
                                         onClick = {
-                                            val url = "${chain.explorerUrl.trimEnd('/')}/address/$walletAddr"
+                                            val url = if (chain.walletKind == WalletAddressKind.MONERO_XMR) {
+                                                chain.explorerUrl.trimEnd('/')
+                                            } else {
+                                                "${chain.explorerUrl.trimEnd('/')}/address/$walletAddr"
+                                            }
                                             runCatching {
                                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                             }

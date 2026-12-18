@@ -140,6 +140,7 @@ object NodeMiningEngine {
         return when (chain.walletKind) {
             WalletAddressKind.EVM_0X -> Keccak256.isValidEvmAddress(trimmed)
             WalletAddressKind.BTC_BECH32_OR_BASE58 -> Keccak256.isValidBitcoinAddress(trimmed)
+            WalletAddressKind.MONERO_XMR -> Keccak256.isValidMoneroAddress(trimmed)
             WalletAddressKind.COIN_SPECIFIC -> Keccak256.isValidWalletAddress(trimmed, allowAnyNonBlank = true)
         }
     }
@@ -508,8 +509,22 @@ object NodeMiningEngine {
                     .put("params", JSONArray().put("HIMEX-Miner/1.0"))
             )
 
-            val fullUser = if (workerName.isBlank()) beneficiaryAddress else "$beneficiaryAddress.$workerName"
-            val poolPass = chain.stratumPassword.ifBlank { "x" }
+            val cleanWorker = workerName.trim()
+            val isYiimpCoinPool = chain.statsApiUrl.contains("zergpool", ignoreCase = true) ||
+                chain.statsApiUrl.contains("zpool", ignoreCase = true) ||
+                chain.stratumPassword.startsWith("c=", ignoreCase = true)
+
+            val fullUser = if (isYiimpCoinPool || cleanWorker.isBlank()) {
+                beneficiaryAddress
+            } else {
+                "$beneficiaryAddress.$cleanWorker"
+            }
+            val basePass = chain.stratumPassword.ifBlank { "x" }
+            val poolPass = if (isYiimpCoinPool && cleanWorker.isNotBlank() && !basePass.contains("ID=", ignoreCase = true)) {
+                "$basePass,ID=$cleanWorker"
+            } else {
+                basePass
+            }
             sendJson(
                 JSONObject()
                     .put("id", authId)

@@ -43,6 +43,10 @@ data class MinerSettings(
             val anyBtc = chainWallets.values.firstOrNull { Keccak256.isValidBitcoinAddress(it) }
             if (!anyBtc.isNullOrBlank()) return anyBtc
         }
+        if (chain.walletKind == WalletAddressKind.MONERO_XMR) {
+            val anyXmr = chainWallets.values.firstOrNull { Keccak256.isValidMoneroAddress(it) }
+            if (!anyXmr.isNullOrBlank()) return anyXmr
+        }
         return if (chain.walletKind == WalletAddressKind.EVM_0X) beneficiaryAddress else ""
     }
 }

@@ -82,11 +82,30 @@ class Keccak256MiningTest {
         assertTrue(symbols.contains("BCH"))
         assertTrue(symbols.contains("LTC"))
         assertTrue(symbols.contains("DOGE"))
+        assertTrue(symbols.contains("XMR"))
         assertTrue(chainIds.contains(810161L))
         assertTrue(chainIds.contains(56L))
         assertTrue(chainIds.contains(137L))
         assertTrue(protocols.contains(com.example.model.ChainProtocol.HIMEX_POOL_V1))
         assertTrue(protocols.contains(com.example.model.ChainProtocol.STRATUM_V1_TCP))
+    }
+
+    @Test
+    fun moneroPoolConfigurationAndWalletValidationWorks() {
+        val xmrChains = BuiltInChains.defaults.filter { it.symbol == "XMR" }
+        assertEquals(2, xmrChains.size)
+        assertTrue(xmrChains.all { it.stratumPassword == "c=XMR" })
+        assertTrue(xmrChains.all { it.walletKind == com.example.model.WalletAddressKind.MONERO_XMR })
+
+        val sampleMonero = "4" + "A".repeat(94)
+        val xmrChain = xmrChains.first()
+        assertTrue(com.example.mining.NodeMiningEngine.isWalletValidForChain(sampleMonero, xmrChain))
+        assertFalse(
+            com.example.mining.NodeMiningEngine.isWalletValidForChain(
+                "0x1234567890abcdefABCDEF123456789012345678",
+                xmrChain
+            )
+        )
     }
 
     @Test

@@ -28,6 +28,7 @@ enum class ClaimMode(val wireValue: String, val displayLabel: String) {
 enum class WalletAddressKind(val hint: String) {
     EVM_0X("42-char 0x EVM address"),
     BTC_BECH32_OR_BASE58("Bitcoin address (bc1..., 1..., or 3...)"),
+    MONERO_XMR("Monero XMR address (4... or 8..., 95/106 chars)"),
     COIN_SPECIFIC("Valid native coin payout address")
 }
 
@@ -202,6 +203,38 @@ object BuiltInChains {
             algorithm = HashAlgorithm.DOUBLE_SHA256,
             isCompulsoryNative = false,
             accentHex = 0xFFC2A633
+        ),
+        ChainProfile(
+            id = "xmr-zergpool-sha256",
+            name = "Monero (Zergpool)",
+            chainId = 0L,
+            symbol = "XMR",
+            endpointUrl = "stratum+tcp://sha256.mine.zergpool.com:3333",
+            explorerUrl = "https://xmrchain.net",
+            statsApiUrl = "https://zergpool.com/api/wallet?address=",
+            payoutDashboardUrl = "https://zergpool.com/?address=",
+            stratumPassword = "c=XMR",
+            walletKind = WalletAddressKind.MONERO_XMR,
+            protocol = ChainProtocol.STRATUM_V1_TCP,
+            algorithm = HashAlgorithm.DOUBLE_SHA256,
+            isCompulsoryNative = false,
+            accentHex = 0xFFFF6600
+        ),
+        ChainProfile(
+            id = "xmr-zpool-sha256",
+            name = "Monero (Zpool)",
+            chainId = 0L,
+            symbol = "XMR",
+            endpointUrl = "stratum+tcp://sha256.mine.zpool.ca:3333",
+            explorerUrl = "https://xmrchain.net",
+            statsApiUrl = "https://zpool.ca/api/wallet?address=",
+            payoutDashboardUrl = "https://zpool.ca/?address=",
+            stratumPassword = "c=XMR",
+            walletKind = WalletAddressKind.MONERO_XMR,
+            protocol = ChainProtocol.STRATUM_V1_TCP,
+            algorithm = HashAlgorithm.DOUBLE_SHA256,
+            isCompulsoryNative = false,
+            accentHex = 0xFFFF8C1A
         )
     )
 }
