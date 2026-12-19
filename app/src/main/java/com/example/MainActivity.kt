@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +59,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.ChainProfile
@@ -116,6 +120,17 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
     var chainToEditEndpoint by remember { mutableStateOf<ChainProfile?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshBatteryOptimizationState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(state.needsWalletPrompt) {
         if (state.needsWalletPrompt) {
@@ -278,7 +293,8 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
                             onOpenWalletDialog = { showWalletDialog = true },
                             onOpenPoolPayoutDialog = { showPoolPayoutDialog = true },
                             onRefreshStats = { viewModel.refreshStats() },
-                            onThreadCountChange = { viewModel.setThreadCount(it) }
+                            onThreadCountChange = { viewModel.setThreadCount(it) },
+                            onFiatCurrencyChange = { viewModel.setFiatCurrency(it) }
                         )
 
                         MinerTab.CHAINS -> MultiChainScreen(
@@ -299,6 +315,7 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
                             onSaveWallet = { viewModel.saveBeneficiaryAddress(it) },
                             onSaveWorkerName = { viewModel.setWorkerName(it) },
                             onToggleForegroundService = { viewModel.setForegroundServiceEnabled(it) },
+                            onFiatCurrencyChange = { viewModel.setFiatCurrency(it) },
                             onClearLogs = { viewModel.clearLogs() }
                         )
                     }
@@ -339,6 +356,11 @@ fun HimexMinerApp(viewModel: MinerViewModel = viewModel()) {
             liveCoinPerSec = state.telemetry.liveCoinPerSec,
             estCoinPerSec = state.telemetry.estCoinPerSec,
             sessionEarnedCoin = state.telemetry.sessionEarnedCoin,
+            fiatCurrency = state.settings.selectedFiatCurrency,
+            spotPriceInFiat = state.telemetry.coinPriceInSelectedFiat,
+            liveFiatPerSec = state.telemetry.liveFiatPerSec,
+            estFiatPerSec = state.telemetry.estFiatPerSec,
+            sessionEarnedFiat = state.telemetry.sessionEarnedFiat,
             onRefresh = { viewModel.refreshStats() },
             onDismiss = { showPoolPayoutDialog = false }
         )

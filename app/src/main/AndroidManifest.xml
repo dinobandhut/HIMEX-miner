@@ -34,6 +34,7 @@
         <service
             android:name=".service.MiningForegroundService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="dataSync" />
     </application>
 

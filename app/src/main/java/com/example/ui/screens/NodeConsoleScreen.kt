@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -29,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -53,6 +56,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -69,10 +73,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mining.NodeMiningEngine
 import com.example.model.ChainProtocol
+import com.example.model.FiatCurrency
 import com.example.model.MiningStatus
 import com.example.model.WalletAddressKind
 import com.example.service.formatCoinAmountCompact
 import com.example.service.formatCoinPerSec
+import com.example.service.formatFiatAmount
+import com.example.service.formatFiatPerSec
+import com.example.service.formatFiatSpotPrice
 import com.example.service.formatHashrateCompact
 import com.example.ui.components.HashrateChart
 import com.example.ui.components.PerThreadLoadStrip
@@ -103,12 +111,14 @@ fun NodeConsoleScreen(
     onOpenPoolPayoutDialog: () -> Unit,
     onRefreshStats: () -> Unit,
     onThreadCountChange: (Int) -> Unit,
+    onFiatCurrencyChange: (FiatCurrency) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val chain = state.activeChain
     val walletAddr = state.activeWalletAddress
     val telemetry = state.telemetry
+    val fiat = state.settings.selectedFiatCurrency
     val accent = Color(chain.accentHex)
     val hasValidWallet = NodeMiningEngine.isWalletValidForChain(walletAddr, chain)
 
@@ -116,6 +126,7 @@ fun NodeConsoleScreen(
         targetValue = when (telemetry.status) {
             MiningStatus.MINING -> MiningEmerald
             MiningStatus.CONNECTING -> HimexCyan
+            MiningStatus.RECONNECTING -> RewardAmber
             MiningStatus.PAUSED_POOL -> RewardAmber
             MiningStatus.ERROR -> AlertCoral
             MiningStatus.IDLE -> TextMuted
@@ -224,51 +235,77 @@ fun NodeConsoleScreen(
                                 }
                             }
 
-                            // Verified Real Mining & Claim Readiness Banner
+                            // Verified Real Mining / Offline Auto-Resume Readiness Banner
                             val isErrorState = telemetry.status == MiningStatus.ERROR && !telemetry.lastErrorMessage.isNullOrBlank()
+                            val isReconnecting = telemetry.status == MiningStatus.RECONNECTING || !telemetry.isNetworkOnline
+                            val bannerBg = when {
+                                isErrorState -> AlertCoralContainer
+                                isReconnecting -> RewardAmberContainer.copy(alpha = 0.78f)
+                                else -> MiningEmeraldContainer.copy(alpha = 0.7f)
+                            }
+                            val bannerBorder = when {
+                                isErrorState -> AlertCoral.copy(alpha = 0.45f)
+                                isReconnecting -> RewardAmber.copy(alpha = 0.5f)
+                                else -> MiningEmerald.copy(alpha = 0.35f)
+                            }
+                            val bannerTint = when {
+                                isErrorState -> AlertCoral
+                                isReconnecting -> RewardAmber
+                                else -> MiningEmerald
+                            }
+                            val bannerIcon = when {
+                                isErrorState -> Icons.Default.ErrorOutline
+                                isReconnecting -> Icons.Default.WifiOff
+                                else -> Icons.Default.Verified
+                            }
+                            val bannerText = when {
+                                isErrorState -> "Node Error: ${telemetry.lastErrorMessage}"
+                                isReconnecting -> {
+                                    val queueTag = if (telemetry.pendingOfflineSubmissions > 0) {
+                                        " • ${telemetry.pendingOfflineSubmissions} queued"
+                                    } else ""
+                                    val baseMsg = if (!telemetry.isNetworkOnline) {
+                                        "Internet disconnected — auto-resume armed (progress saved)"
+                                    } else {
+                                        telemetry.lastErrorMessage ?: "Reconnecting to pool..."
+                                    }
+                                    "$baseMsg$queueTag"
+                                }
+                                else -> when (chain.protocol) {
+                                    ChainProtocol.HIMEX_POOL_V1 ->
+                                        "Real ${chain.symbol} PoW • Auto-payout & auto-resume ON"
+                                    ChainProtocol.STRATUM_V1_TCP -> {
+                                        val poolTag = if (chain.endpointUrl.contains("unmineable", ignoreCase = true)) {
+                                            "unMineable ${chain.symbol}"
+                                        } else {
+                                            chain.stratumPassword
+                                        }
+                                        "Real ${chain.algorithm.label} ($poolTag) • Auto-payout & auto-resume"
+                                    }
+                                    ChainProtocol.EVM_GETWORK_RPC ->
+                                        "Real EVM eth_getWork PoW • Auto-payout & auto-resume"
+                                }
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (isErrorState) AlertCoralContainer else MiningEmeraldContainer.copy(alpha = 0.7f)
-                                    )
-                                    .border(
-                                        1.dp,
-                                        if (isErrorState) AlertCoral.copy(alpha = 0.45f) else MiningEmerald.copy(alpha = 0.35f),
-                                        RoundedCornerShape(10.dp)
-                                    )
+                                    .background(bannerBg)
+                                    .border(1.dp, bannerBorder, RoundedCornerShape(10.dp))
                                     .padding(horizontal = 10.dp, vertical = 8.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (isErrorState) Icons.Default.ErrorOutline else Icons.Default.Verified,
+                                    imageVector = bannerIcon,
                                     contentDescription = null,
-                                    tint = if (isErrorState) AlertCoral else MiningEmerald,
+                                    tint = bannerTint,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = if (isErrorState) {
-                                        "Node Error: ${telemetry.lastErrorMessage}"
-                                    } else {
-                                        when (chain.protocol) {
-                                            ChainProtocol.HIMEX_POOL_V1 ->
-                                                "Real ${chain.symbol} PoW • Direct auto-payout to wallet"
-                                            ChainProtocol.STRATUM_V1_TCP -> {
-                                                val poolTag = if (chain.endpointUrl.contains("unmineable", ignoreCase = true)) {
-                                                    "unMineable ${chain.symbol} payout"
-                                                } else {
-                                                    chain.stratumPassword
-                                                }
-                                                "Real ${chain.algorithm.label} Stratum ($poolTag) • Auto-payout"
-                                            }
-                                            ChainProtocol.EVM_GETWORK_RPC ->
-                                                "Real EVM eth_getWork PoW • Auto-payout"
-                                        }
-                                    },
+                                    text = bannerText,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isErrorState) AlertCoral else MiningEmerald
+                                    color = bannerTint
                                 )
                             }
 
@@ -510,7 +547,7 @@ fun NodeConsoleScreen(
                                 )
                             }
 
-                            // Live Coin Claim Per Second readout (all blockchains)
+                            // Live Coin & Taka (BDT / INR / USD) Reward Per Second readout
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -518,34 +555,75 @@ fun NodeConsoleScreen(
                                     .background(MiningEmeraldContainer.copy(alpha = 0.55f))
                                     .border(1.dp, MiningEmerald.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
                                     .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(
-                                            Icons.Default.Bolt,
-                                            contentDescription = null,
-                                            tint = MiningEmerald,
-                                            modifier = Modifier.size(16.dp)
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Bolt,
+                                                contentDescription = null,
+                                                tint = MiningEmerald,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "LIVE REWARD / SEC",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MiningEmerald
+                                            )
+                                        }
                                         Text(
-                                            text = "LIVE COIN CLAIM / SEC",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = MiningEmerald
+                                            text = "AUTO PAYOUT",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = accent
                                         )
                                     }
-                                    Text(
-                                        text = "AUTO PAYOUT",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = accent
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        FiatCurrency.entries.forEach { cur ->
+                                            val selected = cur == fiat
+                                            Surface(
+                                                onClick = { onFiatCurrencyChange(cur) },
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (selected) accent.copy(alpha = 0.22f) else ObsidianBg.copy(alpha = 0.6f),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .minimumInteractiveComponentSize()
+                                                    .border(
+                                                        1.dp,
+                                                        if (selected) accent else ObsidianBorder,
+                                                        RoundedCornerShape(8.dp)
+                                                    )
+                                                    .testTag("fiat_chip_${cur.code.lowercase(Locale.US)}")
+                                            ) {
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "${cur.symbol} ${cur.code}",
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                                        ),
+                                                        color = if (selected) accent else TextSecondary,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
 
                                 Text(
@@ -558,6 +636,56 @@ fun NodeConsoleScreen(
                                     modifier = Modifier.testTag("live_coin_per_sec_text")
                                 )
 
+                                // Fiat / Taka per-second highlight row
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(ObsidianBg.copy(alpha = 0.65f))
+                                        .border(1.dp, RewardAmber.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "PER SECOND (${fiat.code})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextMuted
+                                        )
+                                        Text(
+                                            text = if (telemetry.coinPriceInSelectedFiat != null) {
+                                                formatFiatPerSec(telemetry.liveFiatPerSec ?: 0.0, fiat)
+                                            } else {
+                                                "Market N/A (${chain.symbol} unlisted)"
+                                            },
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = if (telemetry.coinPriceInSelectedFiat != null) RewardAmber else TextSecondary,
+                                            modifier = Modifier.testTag("live_fiat_per_sec_text")
+                                        )
+                                    }
+                                    if (telemetry.coinPriceInSelectedFiat != null) {
+                                        Column(
+                                            horizontalAlignment = Alignment.End,
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = "1 ${chain.symbol} = ${formatFiatSpotPrice(telemetry.coinPriceInSelectedFiat, fiat)}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                color = TextSecondary
+                                            )
+                                            Text(
+                                                text = "Earned: ${formatFiatAmount(telemetry.sessionEarnedFiat ?: 0.0, fiat)}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                color = MiningEmerald
+                                            )
+                                        }
+                                    }
+                                }
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -568,16 +696,24 @@ fun NodeConsoleScreen(
                                         color = RewardAmber
                                     )
                                     val perHour = telemetry.liveCoinPerSec * 3600.0
+                                    val perHourFiat = telemetry.liveFiatPerSec?.times(3600.0)
                                     Text(
-                                        text = "${formatCoinAmountCompact(perHour)}/hr",
+                                        text = if (perHourFiat != null && perHourFiat > 0.0) {
+                                            "${formatFiatAmount(perHourFiat, fiat)}/hr"
+                                        } else {
+                                            "${formatCoinAmountCompact(perHour)}/hr"
+                                        },
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                                         color = TextSecondary
                                     )
                                 }
 
                                 if (telemetry.estCoinPerSec != null && telemetry.estCoinPerSec > 0.0) {
+                                    val estFiatText = if (telemetry.estFiatPerSec != null) {
+                                        " (${formatFiatPerSec(telemetry.estFiatPerSec, fiat)})"
+                                    } else ""
                                     Text(
-                                        text = "Est. from live hashrate: ${formatCoinPerSec(telemetry.estCoinPerSec, chain.symbol)}",
+                                        text = "Est. from live hashrate: ${formatCoinPerSec(telemetry.estCoinPerSec, chain.symbol)}$estFiatText",
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                                         color = HimexCyan
                                     )
@@ -701,6 +837,91 @@ fun NodeConsoleScreen(
                                     inactiveTrackColor = ObsidianBorder
                                 )
                             )
+                        }
+
+                        // Background Keep-Alive & Battery Protection strip
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (state.isIgnoringBatteryOptimizations) {
+                                        MiningEmeraldContainer.copy(alpha = 0.45f)
+                                    } else {
+                                        RewardAmberContainer.copy(alpha = 0.55f)
+                                    }
+                                )
+                                .border(
+                                    1.dp,
+                                    if (state.isIgnoringBatteryOptimizations) {
+                                        MiningEmerald.copy(alpha = 0.35f)
+                                    } else {
+                                        RewardAmber.copy(alpha = 0.45f)
+                                    },
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Default.BatteryChargingFull,
+                                    contentDescription = null,
+                                    tint = if (state.isIgnoringBatteryOptimizations) MiningEmerald else RewardAmber,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = if (state.isIgnoringBatteryOptimizations) {
+                                            "Background Run: Unrestricted"
+                                        } else {
+                                            "Allow Background Run"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (state.isIgnoringBatteryOptimizations) MiningEmerald else RewardAmber
+                                    )
+                                    Text(
+                                        text = if (state.isIgnoringBatteryOptimizations) {
+                                            "WakeLock + WiFiLock keep mining alive after leaving app"
+                                        } else {
+                                            "Disable battery kill so mining continues when you exit"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+                            if (!state.isIgnoringBatteryOptimizations) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val opened = runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                            )
+                                        }.isSuccess
+                                        if (!opened) {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(
+                                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                        Uri.parse("package:${context.packageName}")
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text("Allow", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                                }
+                            }
                         }
                     }
                 }

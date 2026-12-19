@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -36,6 +39,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -55,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.crypto.Keccak256
+import com.example.model.FiatCurrency
 import com.example.model.LogLevel
 import com.example.ui.theme.AlertCoral
 import com.example.ui.theme.HimexCyan
@@ -81,6 +86,7 @@ fun TerminalSetupScreen(
     onSaveWallet: (String) -> Boolean,
     onSaveWorkerName: (String) -> Unit,
     onToggleForegroundService: (Boolean) -> Unit,
+    onFiatCurrencyChange: (FiatCurrency) -> Unit,
     onClearLogs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -211,7 +217,7 @@ fun TerminalSetupScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Background Mining Service", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "Keeps PoW node active with persistent status notification",
+                                    "Keeps PoW node running after exiting app (WakeLock + WiFiLock + auto-restart)",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary
                                 )
@@ -232,6 +238,81 @@ fun TerminalSetupScreen(
                                     onToggleForegroundService(enable)
                                 }
                             )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ObsidianBg.copy(alpha = 0.7f))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Battery Restriction", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = if (state.isIgnoringBatteryOptimizations) {
+                                        "Unrestricted — Android will not kill background mining"
+                                    } else {
+                                        "Optimized — allow Unrestricted so mining stays alive 24/7"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (state.isIgnoringBatteryOptimizations) MiningEmerald else RewardAmber
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val opened = runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                    }.isSuccess
+                                    if (!opened) {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    Uri.parse("package:${context.packageName}")
+                                                )
+                                            )
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text(if (state.isIgnoringBatteryOptimizations) "Manage" else "Allow")
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ObsidianBg.copy(alpha = 0.7f))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Reward Currency", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = if (state.telemetry.isNetworkOnline) "NET ONLINE • AUTO-RESUME" else "WAITING FOR NET",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (state.telemetry.isNetworkOnline) MiningEmerald else RewardAmber
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FiatCurrency.entries.forEach { cur ->
+                                    FilterChip(
+                                        selected = state.settings.selectedFiatCurrency == cur,
+                                        onClick = { onFiatCurrencyChange(cur) },
+                                        label = { Text("${cur.symbol} ${cur.code}") }
+                                    )
+                                }
+                            }
                         }
 
                         Column(

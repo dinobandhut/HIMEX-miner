@@ -12,6 +12,8 @@ import com.example.crypto.Keccak256
 import com.example.model.BuiltInChains
 import com.example.model.ChainProfile
 import com.example.model.ChainProtocol
+import com.example.model.CoinFiatPrice
+import com.example.model.FiatCurrency
 import com.example.model.HashAlgorithm
 import com.example.model.WalletAddressKind
 import kotlinx.coroutines.flow.Flow
@@ -28,6 +30,9 @@ data class MinerSettings(
     val selectedChainId: String = BuiltInChains.HIMEX_MAINNET_ID,
     val threadCount: Int = 2,
     val foregroundServiceEnabled: Boolean = true,
+    val selectedFiatCurrency: FiatCurrency = FiatCurrency.BDT,
+    val wasMiningActive: Boolean = false,
+    val cachedCoinPrices: Map<String, CoinFiatPrice> = emptyMap(),
     val chains: List<ChainProfile> = BuiltInChains.defaults
 ) {
     fun walletForChain(chain: ChainProfile): String {
@@ -57,6 +62,9 @@ class MinerPreferencesRepository(private val context: Context) {
         val SELECTED_CHAIN_ID = stringPreferencesKey("selected_chain_id")
         val THREAD_COUNT = intPreferencesKey("thread_count")
         val FOREGROUND_SERVICE = booleanPreferencesKey("foreground_service")
+        val FIAT_CURRENCY = stringPreferencesKey("fiat_currency")
+        val WAS_MINING_ACTIVE = booleanPreferencesKey("was_mining_active")
+        val CACHED_PRICES_JSON = stringPreferencesKey("cached_prices_json")
         val CUSTOM_CHAINS_JSON = stringPreferencesKey("custom_chains_json")
         val OVERRIDE_ENDPOINTS_JSON = stringPreferencesKey("override_endpoints_json")
     }
@@ -105,6 +113,10 @@ class MinerPreferencesRepository(private val context: Context) {
         val maxCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val threads = (prefs[Keys.THREAD_COUNT] ?: 2).coerceIn(1, maxCores)
 
+        val fiat = runCatching {
+            FiatCurrency.valueOf(prefs[Keys.FIAT_CURRENCY].orEmpty())
+        }.getOrDefault(FiatCurrency.BDT)
+
         MinerSettings(
             beneficiaryAddress = prefs[Keys.BENEFICIARY_ADDRESS].orEmpty(),
             chainWallets = chainWallets,
@@ -112,6 +124,9 @@ class MinerPreferencesRepository(private val context: Context) {
             selectedChainId = selectedId,
             threadCount = threads,
             foregroundServiceEnabled = prefs[Keys.FOREGROUND_SERVICE] ?: true,
+            selectedFiatCurrency = fiat,
+            wasMiningActive = prefs[Keys.WAS_MINING_ACTIVE] ?: false,
+            cachedCoinPrices = decodePricesMap(prefs[Keys.CACHED_PRICES_JSON]),
             chains = mergedChains
         )
     }
@@ -144,6 +159,19 @@ class MinerPreferencesRepository(private val context: Context) {
 
     suspend fun setForegroundServiceEnabled(enabled: Boolean) {
         context.minerDataStore.edit { it[Keys.FOREGROUND_SERVICE] = enabled }
+    }
+
+    suspend fun setFiatCurrency(currency: FiatCurrency) {
+        context.minerDataStore.edit { it[Keys.FIAT_CURRENCY] = currency.name }
+    }
+
+    suspend fun setWasMiningActive(active: Boolean) {
+        context.minerDataStore.edit { it[Keys.WAS_MINING_ACTIVE] = active }
+    }
+
+    suspend fun saveCachedPrices(prices: Map<String, CoinFiatPrice>) {
+        if (prices.isEmpty()) return
+        context.minerDataStore.edit { it[Keys.CACHED_PRICES_JSON] = encodePricesMap(prices) }
     }
 
     suspend fun updateChainEndpoint(chainId: String, endpointUrl: String, protocol: ChainProtocol) {
@@ -199,6 +227,40 @@ class MinerPreferencesRepository(private val context: Context) {
                     val k = keys.next()
                     val v = obj.optString(k, "")
                     if (v.isNotBlank()) put(k, v)
+                }
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun encodePricesMap(map: Map<String, CoinFiatPrice>): String {
+        val obj = JSONObject()
+        map.forEach { (symbol, price) ->
+            val item = JSONObject()
+            price.bdt?.let { item.put("bdt", it) }
+            price.inr?.let { item.put("inr", it) }
+            price.usd?.let { item.put("usd", it) }
+            obj.put(symbol, item)
+        }
+        return obj.toString()
+    }
+
+    private fun decodePricesMap(json: String?): Map<String, CoinFiatPrice> {
+        if (json.isNullOrBlank()) return emptyMap()
+        return try {
+            val obj = JSONObject(json)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val sym = keys.next()
+                    val item = obj.optJSONObject(sym) ?: continue
+                    val bdt = item.optDouble("bdt", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+                    val inr = item.optDouble("inr", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+                    val usd = item.optDouble("usd", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+                    if (bdt != null || inr != null || usd != null) {
+                        put(sym, CoinFiatPrice(bdt = bdt, inr = inr, usd = usd))
+                    }
                 }
             }
         } catch (_: Exception) {

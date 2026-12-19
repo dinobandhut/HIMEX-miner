@@ -1,15 +1,19 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.Context
+import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.MinerPreferencesRepository
 import com.example.data.MinerSettings
+import com.example.mining.NetworkMonitor
 import com.example.mining.NodeMiningEngine
 import com.example.model.BuiltInChains
 import com.example.model.ChainProbeResult
 import com.example.model.ChainProfile
 import com.example.model.ChainProtocol
+import com.example.model.FiatCurrency
 import com.example.model.HashAlgorithm
 import com.example.model.LogLevel
 import com.example.model.MinerStats
@@ -37,6 +41,7 @@ data class MinerUiState(
     val probeResults: Map<String, ChainProbeResult> = emptyMap(),
     val isProbingChains: Boolean = false,
     val needsWalletPrompt: Boolean = false,
+    val isIgnoringBatteryOptimizations: Boolean = false,
     val maxCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
 )
 
@@ -46,6 +51,7 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
     private val probeResultsFlow = MutableStateFlow<Map<String, ChainProbeResult>>(emptyMap())
     private val isProbingFlow = MutableStateFlow(false)
     private val needsWalletPromptFlow = MutableStateFlow(false)
+    private val batteryExemptFlow = MutableStateFlow(checkBatteryOptimizationExempt())
 
     val uiState: StateFlow<MinerUiState> = combine(
         repository.settingsFlow,
@@ -54,8 +60,11 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
         NodeMiningEngine.minerStats,
         NodeMiningEngine.logs
     ) { settings, activeChain, telemetry, stats, logs ->
-        val resolvedChain = settings.chains.find { it.id == settings.selectedChainId }
-            ?: activeChain
+        val resolvedChain = if (telemetry.isRunning) {
+            activeChain
+        } else {
+            settings.chains.find { it.id == settings.selectedChainId } ?: activeChain
+        }
         MinerUiState(
             settings = settings,
             activeChain = resolvedChain,
@@ -70,6 +79,8 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
         state.copy(isProbingChains = probing)
     }.combine(needsWalletPromptFlow) { state, prompt ->
         state.copy(needsWalletPrompt = prompt)
+    }.combine(batteryExemptFlow) { state, exempt ->
+        state.copy(isIgnoringBatteryOptimizations = exempt)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -77,24 +88,71 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        NetworkMonitor.register(application.applicationContext)
+        NodeMiningEngine.attachNetworkMonitor()
+
         viewModelScope.launch {
             val initial = repository.settingsFlow.first()
+            NodeMiningEngine.seedCachedPrices(initial.cachedCoinPrices)
+            NodeMiningEngine.setFiatCurrency(initial.selectedFiatCurrency)
+
             val chain = initial.chains.find { it.id == initial.selectedChainId } ?: BuiltInChains.himexMainnet
             val wallet = initial.walletForChain(chain)
-            NodeMiningEngine.selectChain(
-                chain = chain,
-                beneficiaryAddress = wallet,
-                resumeIfRunning = false,
-                threads = initial.threadCount,
-                workerName = initial.workerName
-            )
+
+            // CRITICAL: Never stop already-running background mining when Activity/ViewModel recreates
+            if (!NodeMiningEngine.isRunning()) {
+                NodeMiningEngine.selectChain(
+                    chain = chain,
+                    beneficiaryAddress = wallet,
+                    resumeIfRunning = false,
+                    threads = initial.threadCount,
+                    workerName = initial.workerName
+                )
+                // If mining was previously left active and user reopened the app, auto-resume seamlessly
+                if (initial.wasMiningActive && NodeMiningEngine.isWalletValidForChain(wallet, chain)) {
+                    NodeMiningEngine.startMining(
+                        chain = chain,
+                        beneficiaryAddress = wallet,
+                        threads = initial.threadCount,
+                        workerName = initial.workerName
+                    )
+                    if (initial.foregroundServiceEnabled) {
+                        MiningForegroundService.start(getApplication())
+                    }
+                }
+            } else if (initial.foregroundServiceEnabled) {
+                // Ensure foreground notification stays synced if reopened while running
+                MiningForegroundService.start(getApplication())
+            }
+
+            NodeMiningEngine.refreshPricesAsync(force = true)
             probeAllChains()
         }
+
+        // Persist freshly fetched real CoinGecko prices so they remain available offline
+        viewModelScope.launch {
+            NodeMiningEngine.coinPrices.collect { fresh ->
+                if (fresh.isNotEmpty()) {
+                    repository.saveCachedPrices(fresh)
+                }
+            }
+        }
+    }
+
+    fun refreshBatteryOptimizationState() {
+        batteryExemptFlow.value = checkBatteryOptimizationExempt()
+    }
+
+    private fun checkBatteryOptimizationExempt(): Boolean {
+        val pm = getApplication<Application>().getSystemService(Context.POWER_SERVICE) as? PowerManager
+            ?: return false
+        return pm.isIgnoringBatteryOptimizations(getApplication<Application>().packageName)
     }
 
     fun toggleMining() {
         val current = uiState.value
         if (current.telemetry.isRunning) {
+            viewModelScope.launch { repository.setWasMiningActive(false) }
             NodeMiningEngine.stopMining()
             MiningForegroundService.stop(getApplication())
             return
@@ -111,6 +169,8 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        viewModelScope.launch { repository.setWasMiningActive(true) }
+        NodeMiningEngine.setFiatCurrency(current.settings.selectedFiatCurrency)
         NodeMiningEngine.startMining(
             chain = current.activeChain,
             beneficiaryAddress = addr,
@@ -120,6 +180,17 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
         if (current.settings.foregroundServiceEnabled) {
             MiningForegroundService.start(getApplication())
         }
+    }
+
+    fun setFiatCurrency(currency: FiatCurrency) {
+        NodeMiningEngine.setFiatCurrency(currency)
+        viewModelScope.launch {
+            repository.setFiatCurrency(currency)
+        }
+    }
+
+    fun refreshPrices() {
+        NodeMiningEngine.refreshPricesAsync(force = true)
     }
 
     fun dismissWalletPrompt() {
@@ -163,6 +234,9 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
                 threads = latestSettings.threadCount,
                 workerName = latestSettings.workerName
             )
+            if (NodeMiningEngine.isRunning() && latestSettings.foregroundServiceEnabled) {
+                MiningForegroundService.start(getApplication())
+            }
         }
     }
 
@@ -216,6 +290,7 @@ class MinerViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshStats() {
         val current = uiState.value
         NodeMiningEngine.refreshStatsAsync(current.activeChain, current.activeWalletAddress)
+        NodeMiningEngine.refreshPricesAsync(force = true)
     }
 
     fun addCustomChain(

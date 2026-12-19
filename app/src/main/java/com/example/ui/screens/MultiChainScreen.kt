@@ -48,7 +48,10 @@ import androidx.compose.ui.unit.dp
 import com.example.model.BuiltInChains
 import com.example.model.ChainProbeResult
 import com.example.model.ChainProfile
+import com.example.model.FiatCurrency
 import com.example.service.formatCoinPerSec
+import com.example.service.formatFiatPerSec
+import com.example.service.formatFiatSpotPrice
 import com.example.ui.theme.AlertCoral
 import com.example.ui.theme.HimexCyan
 import com.example.ui.theme.HimexCyanContainer
@@ -59,6 +62,7 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceHigh
+import com.example.ui.theme.RewardAmber
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -124,6 +128,9 @@ fun MultiChainScreen(
                     state.telemetry.chainCoinPerSecMap[chain.id] ?: 0.0
                 }
                 val estRate = if (isActive) state.telemetry.estCoinPerSec else null
+                val fiat = state.settings.selectedFiatCurrency
+                val spotPrice = state.telemetry.coinPricesMap[chain.symbol.uppercase()]?.rateFor(fiat)
+                    ?: state.settings.cachedCoinPrices[chain.symbol.uppercase()]?.rateFor(fiat)
 
                 ChainProfileCard(
                     chain = chain,
@@ -132,6 +139,8 @@ fun MultiChainScreen(
                     probe = probe,
                     liveCoinPerSec = liveRate,
                     estCoinPerSec = estRate,
+                    fiatCurrency = fiat,
+                    spotPriceInFiat = spotPrice,
                     onSelect = { onSelectChain(chain) },
                     onProbe = { onProbeSingle(chain) },
                     onEdit = { onEditChainEndpoint(chain) },
@@ -170,6 +179,8 @@ private fun ChainProfileCard(
     probe: ChainProbeResult?,
     liveCoinPerSec: Double,
     estCoinPerSec: Double?,
+    fiatCurrency: FiatCurrency,
+    spotPriceInFiat: Double?,
     onSelect: () -> Unit,
     onProbe: () -> Unit,
     onEdit: () -> Unit,
@@ -328,6 +339,31 @@ private fun ChainProfileCard(
                         color = if (liveCoinPerSec > 0.0) MiningEmerald else TextPrimary
                     )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Live Claim / sec (${fiatCurrency.code})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = if (spotPriceInFiat != null) {
+                            "${formatFiatPerSec(liveCoinPerSec * spotPriceInFiat, fiatCurrency)}  (1=${formatFiatSpotPrice(spotPriceInFiat, fiatCurrency)})"
+                        } else {
+                            "Market N/A"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = if (spotPriceInFiat != null) RewardAmber else TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (estCoinPerSec != null && estCoinPerSec > 0.0) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -339,8 +375,11 @@ private fun ChainProfileCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary
                         )
+                        val estSuffix = if (spotPriceInFiat != null) {
+                            " (${formatFiatPerSec(estCoinPerSec * spotPriceInFiat, fiatCurrency)})"
+                        } else ""
                         Text(
-                            text = formatCoinPerSec(estCoinPerSec, chain.symbol),
+                            text = "${formatCoinPerSec(estCoinPerSec, chain.symbol)}$estSuffix",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                             color = HimexCyan
                         )

@@ -5,6 +5,8 @@ import com.example.model.BuiltInChains
 import com.example.model.ChainProbeResult
 import com.example.model.ChainProfile
 import com.example.model.ChainProtocol
+import com.example.model.CoinFiatPrice
+import com.example.model.FiatCurrency
 import com.example.model.HashAlgorithm
 import com.example.model.HashrateSample
 import com.example.model.LogLevel
@@ -40,12 +42,15 @@ import java.io.OutputStreamWriter
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -64,10 +69,30 @@ object NodeMiningEngine {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val jsonMediaType = "application/json".toMediaType()
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private data class CachedHimexWork(
+        val baseUrl: String,
+        val challengeHex: String,
+        val target: BigInteger,
+        val epoch: String,
+        val reward: String,
+        val minerContract: String,
+        val fetchedAtMs: Long
+    )
+
+    private data class PendingHimexSubmission(
+        val baseUrl: String,
+        val beneficiary: String,
+        val nonce: String,
+        val poolAddress: String,
+        val rewardHint: Double
+    )
 
     private val _activeChain = MutableStateFlow(BuiltInChains.himexMainnet)
     val activeChain: StateFlow<ChainProfile> = _activeChain.asStateFlow()
@@ -81,10 +106,20 @@ object NodeMiningEngine {
     private val _logs = MutableStateFlow<List<NodeLogEntry>>(emptyList())
     val logs: StateFlow<List<NodeLogEntry>> = _logs.asStateFlow()
 
+    private val _selectedFiat = MutableStateFlow(FiatCurrency.BDT)
+    val selectedFiat: StateFlow<FiatCurrency> = _selectedFiat.asStateFlow()
+
+    private val _coinPrices = MutableStateFlow<Map<String, CoinFiatPrice>>(emptyMap())
+    val coinPrices: StateFlow<Map<String, CoinFiatPrice>> = _coinPrices.asStateFlow()
+
     @Volatile
     private var running = false
+    @Volatile
+    private var isNetworkObserverStarted = false
     private var miningJob: Job? = null
     private var telemetryJob: Job? = null
+    private var networkObserverJob: Job? = null
+    private var priceFetchJob: Job? = null
     private val logSeq = AtomicLong(0L)
     private val sessionTotalHashes = AtomicLong(0L)
     private var threadCounters: Array<AtomicLong> = emptyArray()
@@ -97,14 +132,183 @@ object NodeMiningEngine {
     @Volatile
     private var himexCurrentTarget: BigInteger? = null
     @Volatile
+    private var lastHimexWork: CachedHimexWork? = null
+    private val pendingHimexSubmissions = ConcurrentLinkedQueue<PendingHimexSubmission>()
+    @Volatile
     private var sessionBaselineTotal: Double? = null
     @Volatile
     private var sessionBalanceDeltaEarned: Double = 0.0
     @Volatile
     private var sessionDirectRewardEarned: Double = 0.0
+    @Volatile
+    private var lastPriceFetchMs: Long = 0L
+    @Volatile
+    private var offlineSinceMs: Long = 0L
+    @Volatile
+    private var reconnectAttempt: Int = 0
+    @Volatile
+    private var lastOnlineState: Boolean = true
     private val twoPow256 = BigDecimal(BigInteger.ONE.shiftLeft(256))
 
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    fun isRunning(): Boolean = running
+
+    fun attachNetworkMonitor() {
+        if (isNetworkObserverStarted) return
+        isNetworkObserverStarted = true
+        lastOnlineState = NetworkMonitor.checkOnlineNow()
+        _telemetry.update { it.copy(isNetworkOnline = lastOnlineState) }
+
+        networkObserverJob?.cancel()
+        networkObserverJob = engineScope.launch {
+            NetworkMonitor.isOnline.collect { online ->
+                val changed = online != lastOnlineState
+                lastOnlineState = online
+                _telemetry.update { it.copy(isNetworkOnline = online) }
+
+                if (!online) {
+                    if (offlineSinceMs == 0L) offlineSinceMs = System.currentTimeMillis()
+                    if (running && changed) {
+                        _telemetry.update {
+                            it.copy(
+                                status = MiningStatus.RECONNECTING,
+                                lastErrorMessage = "Internet disconnected — auto-resume armed (progress saved)"
+                            )
+                        }
+                        appendLog(
+                            _activeChain.value.symbol,
+                            LogLevel.WARN,
+                            "Internet disconnected. Node stays alive and will auto-resume from checkpoint once online."
+                        )
+                    }
+                } else {
+                    offlineSinceMs = 0L
+                    if (changed) {
+                        if (running) {
+                            appendLog(
+                                _activeChain.value.symbol,
+                                LogLevel.SUCCESS,
+                                "Internet restored! Resuming ${_activeChain.value.symbol} mining from checkpoint..."
+                            )
+                            flushPendingHimexSubmissionsAsync()
+                            val chain = _activeChain.value
+                            if (isWalletValidForChain(activeBeneficiary, chain)) {
+                                refreshStatsAsync(chain, activeBeneficiary)
+                            }
+                        }
+                        refreshPricesAsync(force = true)
+                    }
+                }
+            }
+        }
+    }
+
+    fun seedCachedPrices(prices: Map<String, CoinFiatPrice>) {
+        if (prices.isEmpty()) return
+        val merged = prices + _coinPrices.value // prefer fresher in-memory prices
+        _coinPrices.value = merged
+        recomputeFiatTelemetry()
+    }
+
+    fun setFiatCurrency(currency: FiatCurrency) {
+        if (_selectedFiat.value == currency) return
+        _selectedFiat.value = currency
+        recomputeFiatTelemetry()
+    }
+
+    fun refreshPricesAsync(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastPriceFetchMs < 30_000L && _coinPrices.value.isNotEmpty()) return
+        if (priceFetchJob?.isActive == true) return
+        if (!NetworkMonitor.checkOnlineNow()) return
+
+        priceFetchJob = engineScope.launch {
+            try {
+                val fresh = withContext(Dispatchers.IO) { CryptoPriceService.fetchPrices() }
+                if (fresh.isNotEmpty()) {
+                    lastPriceFetchMs = System.currentTimeMillis()
+                    val merged = _coinPrices.value + fresh
+                    _coinPrices.value = merged
+                    _telemetry.update {
+                        it.copy(
+                            coinPricesMap = merged,
+                            priceLastUpdatedMs = lastPriceFetchMs
+                        )
+                    }
+                    recomputeFiatTelemetry()
+                }
+            } catch (_: Exception) {
+                // Keep last verified real cached prices quietly on transient price API errors
+            }
+        }
+    }
+
+    private fun recomputeFiatTelemetry() {
+        val active = _activeChain.value
+        val currency = _selectedFiat.value
+        val prices = _coinPrices.value
+        val spot = prices[active.symbol.uppercase(Locale.US)]?.rateFor(currency)
+        _telemetry.update { prev ->
+            val liveFiat = if (spot != null) prev.liveCoinPerSec * spot else null
+            val estFiat = if (spot != null && prev.estCoinPerSec != null) prev.estCoinPerSec * spot else null
+            val earnedFiat = if (spot != null) prev.sessionEarnedCoin * spot else null
+            prev.copy(
+                coinPriceInSelectedFiat = spot,
+                liveFiatPerSec = liveFiat,
+                estFiatPerSec = estFiat,
+                sessionEarnedFiat = earnedFiat,
+                coinPricesMap = prices
+            )
+        }
+    }
+
+    private fun flushPendingHimexSubmissionsAsync() {
+        if (pendingHimexSubmissions.isEmpty() || !NetworkMonitor.checkOnlineNow()) return
+        engineScope.launch {
+            val active = _activeChain.value
+            while (pendingHimexSubmissions.isNotEmpty() && NetworkMonitor.checkOnlineNow()) {
+                val item = pendingHimexSubmissions.poll() ?: break
+                _telemetry.update { it.copy(pendingOfflineSubmissions = pendingHimexSubmissions.size) }
+                try {
+                    val res = withContext(Dispatchers.IO) {
+                        submitHimexSolution(
+                            baseUrl = item.baseUrl,
+                            beneficiary = item.beneficiary,
+                            nonce = item.nonce,
+                            poolAddress = item.poolAddress,
+                            mode = "auto"
+                        )
+                    }
+                    if (res.has("txHash") || res.optBoolean("success", false)) {
+                        val paid = res.optString("rewardHmx", item.rewardHint.toString())
+                            .toDoubleOrNull() ?: item.rewardHint
+                        if (paid > 0.0) sessionDirectRewardEarned += paid
+                        _telemetry.update { it.copy(sharesAccepted = it.sharesAccepted + 1) }
+                        appendLog(
+                            active.symbol,
+                            LogLevel.SUCCESS,
+                            "Queued offline PoW accepted (+$paid ${active.symbol})! Tx: ${res.optString("txHash", "Submitted")}"
+                        )
+                    } else {
+                        _telemetry.update { it.copy(sharesRejected = it.sharesRejected + 1) }
+                        appendLog(
+                            active.symbol,
+                            LogLevel.WARN,
+                            "Queued offline PoW response: ${res.optString("error", res.optString("message", "Rejected"))}"
+                        )
+                    }
+                } catch (_: IOException) {
+                    // Put back at queue head/tail if network blinked again
+                    pendingHimexSubmissions.offer(item)
+                    _telemetry.update { it.copy(pendingOfflineSubmissions = pendingHimexSubmissions.size) }
+                    break
+                } catch (_: Exception) {
+                    _telemetry.update { it.copy(sharesRejected = it.sharesRejected + 1) }
+                }
+            }
+        }
+    }
 
     fun selectChain(
         chain: ChainProfile,
@@ -114,6 +318,11 @@ object NodeMiningEngine {
         workerName: String = "himex_mobile"
     ) {
         val wasRunning = running
+        if (wasRunning && chain.id == _activeChain.value.id && chain.endpointUrl == _activeChain.value.endpointUrl) {
+            // Never disrupt an already-running node on the exact same chain/endpoint
+            activeBeneficiary = beneficiaryAddress.trim()
+            return
+        }
         if (wasRunning) {
             stopMining(logStop = false)
         }
@@ -123,22 +332,35 @@ object NodeMiningEngine {
         lastLoggedHimexEpoch = null
         himexCurrentReward = 0.0
         himexCurrentTarget = null
+        lastHimexWork = null
+        pendingHimexSubmissions.clear()
         sessionBaselineTotal = null
         sessionBalanceDeltaEarned = 0.0
         sessionDirectRewardEarned = 0.0
+        reconnectAttempt = 0
+        val spot = _coinPrices.value[chain.symbol.uppercase(Locale.US)]?.rateFor(_selectedFiat.value)
         _telemetry.update {
+            val savedRate = it.chainCoinPerSecMap[chain.id] ?: 0.0
+            val savedEarned = it.chainEarnedMap[chain.id] ?: 0.0
             it.copy(
                 activeEpochOrBlock = "--",
                 currentBlockReward = "--",
                 targetDifficultyHex = "--",
                 minerContract = "--",
                 relayerEnabled = false,
+                reconnectAttempt = 0,
+                pendingOfflineSubmissions = 0,
+                cachedWorkActive = false,
                 hashrateHistory = emptyList(),
                 currentHashrateHs = 0.0,
                 averageHashrateHs = 0.0,
-                liveCoinPerSec = it.chainCoinPerSecMap[chain.id] ?: 0.0,
+                liveCoinPerSec = savedRate,
                 estCoinPerSec = null,
-                sessionEarnedCoin = it.chainEarnedMap[chain.id] ?: 0.0,
+                sessionEarnedCoin = savedEarned,
+                coinPriceInSelectedFiat = spot,
+                liveFiatPerSec = spot?.let { p -> savedRate * p },
+                estFiatPerSec = null,
+                sessionEarnedFiat = spot?.let { p -> savedEarned * p },
                 lastErrorMessage = null
             )
         }
@@ -147,6 +369,7 @@ object NodeMiningEngine {
             LogLevel.INFO,
             "Switched active node chain to ${chain.name} (${chain.protocol.label})"
         )
+        refreshPricesAsync(force = false)
         if (isWalletValidForChain(beneficiaryAddress, chain)) {
             refreshStatsAsync(chain, beneficiaryAddress)
         }
@@ -180,10 +403,13 @@ object NodeMiningEngine {
             return
         }
 
+        attachNetworkMonitor()
         _activeChain.value = chain
         activeBeneficiary = cleanAddress
         running = true
         lastLoggedHimexEpoch = null
+        reconnectAttempt = 0
+        offlineSinceMs = if (NetworkMonitor.checkOnlineNow()) 0L else System.currentTimeMillis()
         sessionTotalHashes.set(0L)
         sessionBaselineTotal = null
         sessionBalanceDeltaEarned = 0.0
@@ -194,27 +420,99 @@ object NodeMiningEngine {
 
         val prevCoinPerSecMap = _telemetry.value.chainCoinPerSecMap
         val prevEarnedMap = _telemetry.value.chainEarnedMap
+        val prevPrices = _coinPrices.value
+        val onlineNow = NetworkMonitor.checkOnlineNow()
+        val spot = prevPrices[chain.symbol.uppercase(Locale.US)]?.rateFor(_selectedFiat.value)
 
         _telemetry.value = MiningTelemetryState(
-            status = MiningStatus.CONNECTING,
+            status = if (onlineNow) MiningStatus.CONNECTING else MiningStatus.RECONNECTING,
             isRunning = true,
+            isNetworkOnline = onlineNow,
             chainCoinPerSecMap = prevCoinPerSecMap,
             chainEarnedMap = prevEarnedMap,
+            coinPricesMap = prevPrices,
+            coinPriceInSelectedFiat = spot,
+            priceLastUpdatedMs = lastPriceFetchMs,
             threadHashratesHs = List(safeThreads) { 0.0 }
         )
 
-        refreshStatsAsync(chain, cleanAddress)
+        refreshPricesAsync(force = true)
+        if (onlineNow) {
+            refreshStatsAsync(chain, cleanAddress)
+        }
 
         appendLog(
             chain.symbol,
             LogLevel.INFO,
-            "Starting ${chain.name} (${chain.symbol}) auto-payout node with $safeThreads threads | Algorithm: ${chain.algorithm.label}"
+            "Starting ${chain.name} (${chain.symbol}) auto-payout node with $safeThreads threads | Auto-reconnect enabled"
         )
 
         startTelemetryTicker(safeThreads)
 
         miningJob = engineScope.launch {
             while (running && isActive) {
+                if (!NetworkMonitor.checkOnlineNow()) {
+                    if (offlineSinceMs == 0L) offlineSinceMs = System.currentTimeMillis()
+                    val offlineDurationMs = System.currentTimeMillis() - offlineSinceMs
+                    val cached = lastHimexWork
+
+                    // For HIMEX, keep hashing cached epoch for up to 60s during brief network blips
+                    if (chain.protocol == ChainProtocol.HIMEX_POOL_V1 && cached != null && offlineDurationMs < 60_000L) {
+                        _telemetry.update {
+                            it.copy(
+                                status = MiningStatus.RECONNECTING,
+                                isNetworkOnline = false,
+                                cachedWorkActive = true,
+                                lastErrorMessage = "Offline — hashing cached Epoch #${cached.epoch} (queued auto-submit)"
+                            )
+                        }
+                        val offlineNonce = mineParallel84(
+                            challengeHex = cached.challengeHex,
+                            hashAddress = cleanAddress,
+                            target = cached.target,
+                            threads = safeThreads,
+                            algorithm = chain.algorithm,
+                            maxDurationMs = 10_000L
+                        )
+                        if (offlineNonce != null && running) {
+                            _telemetry.update { it.copy(sharesFound = it.sharesFound + 1) }
+                            pendingHimexSubmissions.offer(
+                                PendingHimexSubmission(
+                                    baseUrl = cached.baseUrl,
+                                    beneficiary = cleanAddress,
+                                    nonce = offlineNonce.toString(),
+                                    poolAddress = cached.minerContract,
+                                    rewardHint = cached.reward.toDoubleOrNull() ?: himexCurrentReward
+                                )
+                            )
+                            _telemetry.update { it.copy(pendingOfflineSubmissions = pendingHimexSubmissions.size) }
+                            appendLog(
+                                chain.symbol,
+                                LogLevel.WARN,
+                                "Offline valid PoW found! Queued nonce=$offlineNonce for auto-submit on reconnect."
+                            )
+                        }
+                        continue
+                    }
+
+                    // Otherwise pause cleanly without dropping session state until internet returns
+                    _telemetry.update {
+                        it.copy(
+                            status = MiningStatus.RECONNECTING,
+                            isNetworkOnline = false,
+                            cachedWorkActive = false,
+                            lastErrorMessage = "Waiting for internet — will auto-resume from checkpoint"
+                        )
+                    }
+                    NetworkMonitor.awaitReconnect(timeoutMs = 10_000L)
+                    continue
+                }
+
+                // Online: flush any queued offline submissions first
+                if (pendingHimexSubmissions.isNotEmpty()) {
+                    flushPendingHimexSubmissionsAsync()
+                }
+
                 try {
                     when (chain.protocol) {
                         ChainProtocol.HIMEX_POOL_V1 -> runHimexMiningCycle(
@@ -225,13 +523,49 @@ object NodeMiningEngine {
                         ChainProtocol.STRATUM_V1_TCP -> runStratumV1Cycle(chain, cleanAddress, workerName, safeThreads)
                         ChainProtocol.EVM_GETWORK_RPC -> runEvmGetWorkCycle(chain, cleanAddress, safeThreads)
                     }
+                    reconnectAttempt = 0
+                    _telemetry.update { it.copy(reconnectAttempt = 0, cachedWorkActive = false) }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     break
                 } catch (e: Exception) {
-                    val errText = e.message?.takeIf { it.isNotBlank() } ?: "Connection failed"
-                    _telemetry.update { it.copy(status = MiningStatus.ERROR, lastErrorMessage = errText) }
-                    appendLog(chain.symbol, LogLevel.ERROR, "Node error: $errText")
-                    delay(5_000)
+                    val isTransientNetwork = e is IOException ||
+                        e is SocketTimeoutException ||
+                        !NetworkMonitor.checkOnlineNow() ||
+                        e.message?.contains("closed", ignoreCase = true) == true ||
+                        e.message?.contains("reset", ignoreCase = true) == true ||
+                        e.message?.contains("timed out", ignoreCase = true) == true
+
+                    reconnectAttempt++
+                    val errText = e.message?.takeIf { it.isNotBlank() } ?: "Connection interrupted"
+                    val backoffMs = (minOf(reconnectAttempt, 5) * 2_000L).coerceIn(2_000L, 10_000L)
+
+                    if (isTransientNetwork) {
+                        _telemetry.update {
+                            it.copy(
+                                status = MiningStatus.RECONNECTING,
+                                isNetworkOnline = NetworkMonitor.checkOnlineNow(),
+                                reconnectAttempt = reconnectAttempt,
+                                cachedWorkActive = false,
+                                lastErrorMessage = "Auto-reconnecting (#$reconnectAttempt): $errText"
+                            )
+                        }
+                        appendLog(
+                            chain.symbol,
+                            LogLevel.WARN,
+                            "Connection dropped ($errText). Staying alive & reconnecting (#$reconnectAttempt)..."
+                        )
+                        NetworkMonitor.awaitReconnect(timeoutMs = backoffMs)
+                    } else {
+                        _telemetry.update {
+                            it.copy(
+                                status = MiningStatus.ERROR,
+                                reconnectAttempt = reconnectAttempt,
+                                lastErrorMessage = errText
+                            )
+                        }
+                        appendLog(chain.symbol, LogLevel.ERROR, "Node error: $errText (retrying in ${backoffMs / 1000}s)")
+                        delay(backoffMs)
+                    }
                 }
             }
         }
@@ -243,12 +577,17 @@ object NodeMiningEngine {
         telemetryJob?.cancel()
         miningJob = null
         telemetryJob = null
+        reconnectAttempt = 0
+        offlineSinceMs = 0L
         _telemetry.update {
             it.copy(
                 status = MiningStatus.IDLE,
                 isRunning = false,
+                reconnectAttempt = 0,
+                cachedWorkActive = false,
                 currentHashrateHs = 0.0,
                 estCoinPerSec = null,
+                estFiatPerSec = null,
                 lastErrorMessage = null,
                 threadHashratesHs = emptyList()
             )
@@ -302,15 +641,25 @@ object NodeMiningEngine {
                     null
                 }
 
-                // Poll live pool/wallet balance every 15s while mining to keep coin/s accurate
-                if (totalUptimeSec % 15L == 0L && isWalletValidForChain(activeBeneficiary, active)) {
-                    refreshStatsAsync(active, activeBeneficiary)
+                // Poll live pool/wallet balance every 15s and fiat prices every 60s when online
+                if (NetworkMonitor.checkOnlineNow()) {
+                    if (totalUptimeSec % 15L == 0L && isWalletValidForChain(activeBeneficiary, active)) {
+                        refreshStatsAsync(active, activeBeneficiary)
+                    }
+                    if (totalUptimeSec % 60L == 0L) {
+                        refreshPricesAsync(force = false)
+                    }
                 }
+
+                val prices = _coinPrices.value
+                val spot = prices[active.symbol.uppercase(Locale.US)]?.rateFor(_selectedFiat.value)
+                val liveFiat = spot?.let { liveRatePerSec * it }
+                val estFiat = if (spot != null && estRatePerSec != null) estRatePerSec * spot else null
+                val earnedFiat = spot?.let { earnedTotal * it }
 
                 _telemetry.update { prev ->
                     val updatedHistory = (prev.hashrateHistory + HashrateSample(now, instantHs)).takeLast(60)
-                    val displayRate = liveRatePerSec
-                    val updatedCoinRates = prev.chainCoinPerSecMap + (active.id to displayRate)
+                    val updatedCoinRates = prev.chainCoinPerSecMap + (active.id to liveRatePerSec)
                     val updatedEarned = prev.chainEarnedMap + (active.id to earnedTotal)
                     prev.copy(
                         currentHashrateHs = instantHs,
@@ -324,6 +673,12 @@ object NodeMiningEngine {
                         chainCoinPerSecMap = updatedCoinRates,
                         chainEarnedMap = updatedEarned,
                         lastCoinRateUpdateMs = now,
+                        coinPriceInSelectedFiat = spot,
+                        liveFiatPerSec = liveFiat,
+                        estFiatPerSec = estFiat,
+                        sessionEarnedFiat = earnedFiat,
+                        coinPricesMap = prices,
+                        priceLastUpdatedMs = lastPriceFetchMs,
                         threadHashratesHs = perThreadHs,
                         hashrateHistory = updatedHistory
                     )
@@ -381,10 +736,28 @@ object NodeMiningEngine {
 
         himexCurrentTarget = target
         himexCurrentReward = reward.toDoubleOrNull() ?: 0.0
+        lastHimexWork = CachedHimexWork(
+            baseUrl = baseUrl,
+            challengeHex = challengeHex,
+            target = target,
+            epoch = epoch,
+            reward = reward,
+            minerContract = minerContract,
+            fetchedAtMs = System.currentTimeMillis()
+        )
+
+        // Read optional market price if HIMEX backend includes it in /mining/config
+        CryptoPriceService.extractHimexPriceFromConfig(cfg, _coinPrices.value["BTC"])?.let { hmxPrice ->
+            _coinPrices.value = _coinPrices.value + (chain.symbol.uppercase(Locale.US) to hmxPrice)
+            recomputeFiatTelemetry()
+        }
 
         _telemetry.update {
             it.copy(
                 status = MiningStatus.MINING,
+                isNetworkOnline = true,
+                reconnectAttempt = 0,
+                cachedWorkActive = false,
                 activeEpochOrBlock = "Epoch #$epoch",
                 currentBlockReward = "$reward ${chain.symbol}",
                 targetDifficultyHex = "0x${target.toString(16).take(12)}...",
@@ -417,14 +790,35 @@ object NodeMiningEngine {
         if (winnerNonce != null && running) {
             _telemetry.update { it.copy(sharesFound = it.sharesFound + 1) }
             appendLog(chain.symbol, LogLevel.SUCCESS, "Found valid PoW nonce=$winnerNonce! Submitting (auto payout)...")
-            val res = withContext(Dispatchers.IO) {
-                submitHimexSolution(
-                    baseUrl = baseUrl,
-                    beneficiary = beneficiaryAddress,
-                    nonce = winnerNonce.toString(),
-                    poolAddress = minerContract,
-                    mode = "auto"
+            val res = try {
+                withContext(Dispatchers.IO) {
+                    submitHimexSolution(
+                        baseUrl = baseUrl,
+                        beneficiary = beneficiaryAddress,
+                        nonce = winnerNonce.toString(),
+                        poolAddress = minerContract,
+                        mode = "auto"
+                    )
+                }
+            } catch (io: IOException) {
+                pendingHimexSubmissions.offer(
+                    PendingHimexSubmission(
+                        baseUrl = baseUrl,
+                        beneficiary = beneficiaryAddress,
+                        nonce = winnerNonce.toString(),
+                        poolAddress = minerContract,
+                        rewardHint = reward.toDoubleOrNull() ?: himexCurrentReward
+                    )
                 )
+                _telemetry.update {
+                    it.copy(
+                        pendingOfflineSubmissions = pendingHimexSubmissions.size,
+                        status = MiningStatus.RECONNECTING,
+                        lastErrorMessage = "Submit queued offline — will send automatically on reconnect"
+                    )
+                }
+                appendLog(chain.symbol, LogLevel.WARN, "Network dropped during submit. Queued nonce=$winnerNonce for auto-submit!")
+                return
             }
             if (res.has("txHash") || res.optBoolean("success", false)) {
                 val paidAmount = res.optString("rewardHmx", reward).toDoubleOrNull() ?: himexCurrentReward
@@ -460,7 +854,13 @@ object NodeMiningEngine {
         if (workArray == null || workArray.length() < 3) {
             val err = workResponse.optJSONObject("error")?.optString("message")
                 ?: "eth_getWork not supported by this node endpoint"
-            _telemetry.update { it.copy(status = MiningStatus.ERROR, latencyMs = latency) }
+            _telemetry.update {
+                it.copy(
+                    status = MiningStatus.ERROR,
+                    latencyMs = latency,
+                    lastErrorMessage = err
+                )
+            }
             appendLog(chain.symbol, LogLevel.ERROR, "EVM PoW error: $err")
             delay(5_000)
             return
@@ -476,15 +876,20 @@ object NodeMiningEngine {
         val blockNumHex = blockRes.optString("result", "0x0")
         val blockNum = runCatching { BigInteger(blockNumHex.removePrefix("0x"), 16).toString() }.getOrDefault("--")
 
+        reconnectAttempt = 0
         _telemetry.update {
             it.copy(
                 status = MiningStatus.MINING,
+                isNetworkOnline = true,
+                reconnectAttempt = 0,
+                cachedWorkActive = false,
                 activeEpochOrBlock = "Block #$blockNum",
                 currentBlockReward = "PoW Native",
                 targetDifficultyHex = targetHex.take(14) + "...",
                 minerContract = "RPC eth_getWork",
                 relayerEnabled = false,
-                latencyMs = latency
+                latencyMs = latency,
+                lastErrorMessage = null
             )
         }
         appendLog(chain.symbol, LogLevel.INFO, "Mining ${chain.name} Block #$blockNum via eth_getWork | RTT ${latency}ms")
@@ -531,8 +936,10 @@ object NodeMiningEngine {
         val (host, port) = parseHostPort(chain.endpointUrl)
         val t0 = System.currentTimeMillis()
         val socket = Socket()
+        socket.keepAlive = true
+        socket.tcpNoDelay = true
         socket.connect(InetSocketAddress(host, port), 15_000)
-        socket.soTimeout = 45_000
+        socket.soTimeout = 120_000
         val latency = System.currentTimeMillis() - t0
 
         socket.use { sock ->
@@ -595,10 +1002,11 @@ object NodeMiningEngine {
             var currentDifficulty = 1.0
             var activeMiningJob: Job? = null
 
-            while (running && isActive) {
-                val line = reader.readLine() ?: throw IllegalStateException("Stratum connection closed by $host:$port")
-                if (line.isBlank()) continue
-                val msg = runCatching { JSONObject(line) }.getOrNull() ?: continue
+            try {
+                while (running && isActive) {
+                    val line = reader.readLine() ?: throw IOException("Stratum connection closed by $host:$port")
+                    if (line.isBlank()) continue
+                    val msg = runCatching { JSONObject(line) }.getOrNull() ?: continue
 
                 val id = msg.optInt("id", -1)
                 val method = msg.optString("method", "")
@@ -612,6 +1020,15 @@ object NodeMiningEngine {
                 } else if (id == authId) {
                     val ok = msg.optBoolean("result", false)
                     if (ok) {
+                        reconnectAttempt = 0
+                        _telemetry.update {
+                            it.copy(
+                                isNetworkOnline = true,
+                                reconnectAttempt = 0,
+                                cachedWorkActive = false,
+                                lastErrorMessage = null
+                            )
+                        }
                         appendLog(chain.symbol, LogLevel.SUCCESS, "Authorized on $host:$port for real ${chain.symbol} payouts!")
                         refreshStatsAsync(chain, beneficiaryAddress)
                     } else {
@@ -653,9 +1070,13 @@ object NodeMiningEngine {
                         val nbitsHex = params.getString(6)
                         val ntimeHex = params.getString(7)
 
+                        reconnectAttempt = 0
                         _telemetry.update {
                             it.copy(
                                 status = MiningStatus.MINING,
+                                isNetworkOnline = true,
+                                reconnectAttempt = 0,
+                                cachedWorkActive = false,
                                 activeEpochOrBlock = "Job $jobId",
                                 currentBlockReward = "${chain.symbol} Pool",
                                 targetDifficultyHex = "Diff $currentDifficulty",
@@ -694,19 +1115,30 @@ object NodeMiningEngine {
                                         .put(en2Hex)
                                         .put(ntimeOut)
                                         .put(nonceHex)
-                                    sendJson(
-                                        JSONObject()
-                                            .put("id", submitId)
-                                            .put("method", "mining.submit")
-                                            .put("params", submitParams)
-                                    )
+                                    try {
+                                        sendJson(
+                                            JSONObject()
+                                                .put("id", submitId)
+                                                .put("method", "mining.submit")
+                                                .put("params", submitParams)
+                                        )
+                                    } catch (io: IOException) {
+                                        appendLog(
+                                            chain.symbol,
+                                            LogLevel.WARN,
+                                            "Connection dropped during share submit (${io.message}). Reconnecting..."
+                                        )
+                                        runCatching { sock.close() }
+                                    }
                                 }
                             )
                         }
                     }
+                    }
                 }
+            } finally {
+                activeMiningJob?.cancel()
             }
-            activeMiningJob?.cancel()
         }
     }
 
@@ -893,6 +1325,7 @@ object NodeMiningEngine {
 
     fun refreshStatsAsync(chain: ChainProfile, beneficiaryAddress: String) {
         if (!isWalletValidForChain(beneficiaryAddress, chain)) return
+        if (!NetworkMonitor.checkOnlineNow()) return
         engineScope.launch {
             _minerStats.update { it.copy(isLoading = true, errorMessage = null) }
             try {

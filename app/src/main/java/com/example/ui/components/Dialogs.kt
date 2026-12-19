@@ -63,11 +63,15 @@ import androidx.compose.ui.unit.dp
 import com.example.model.ChainProbeResult
 import com.example.model.ChainProfile
 import com.example.model.ChainProtocol
+import com.example.model.FiatCurrency
 import com.example.model.HashAlgorithm
 import com.example.model.MinerStats
 import com.example.model.WalletAddressKind
 import com.example.service.formatCoinAmountCompact
 import com.example.service.formatCoinPerSec
+import com.example.service.formatFiatAmount
+import com.example.service.formatFiatPerSec
+import com.example.service.formatFiatSpotPrice
 import com.example.ui.theme.AlertCoral
 import com.example.ui.theme.HimexCyan
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -173,6 +177,11 @@ fun PoolPayoutDialog(
     liveCoinPerSec: Double,
     estCoinPerSec: Double?,
     sessionEarnedCoin: Double,
+    fiatCurrency: FiatCurrency,
+    spotPriceInFiat: Double?,
+    liveFiatPerSec: Double?,
+    estFiatPerSec: Double?,
+    sessionEarnedFiat: Double?,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -214,15 +223,31 @@ fun PoolPayoutDialog(
                             Text("Live Claim / sec", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                             Text(formatCoinPerSec(liveCoinPerSec, chain.symbol), fontFamily = JetBrainsMonoFontFamily, color = MiningEmerald)
                         }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Live / sec (${fiatCurrency.code})", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                            Text(
+                                if (spotPriceInFiat != null) formatFiatPerSec(liveFiatPerSec ?: 0.0, fiatCurrency) else "Market N/A",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                color = RewardAmber
+                            )
+                        }
+                        if (spotPriceInFiat != null) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Spot Price", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                                Text("1 ${chain.symbol} = ${formatFiatSpotPrice(spotPriceInFiat, fiatCurrency)}", fontFamily = JetBrainsMonoFontFamily, color = HimexCyan)
+                            }
+                        }
                         if (estCoinPerSec != null && estCoinPerSec > 0.0) {
+                            val estFiatStr = if (estFiatPerSec != null) " (${formatFiatPerSec(estFiatPerSec, fiatCurrency)})" else ""
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Est. / sec (Hashrate)", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                                Text(formatCoinPerSec(estCoinPerSec, chain.symbol), fontFamily = JetBrainsMonoFontFamily, color = HimexCyan)
+                                Text("${formatCoinPerSec(estCoinPerSec, chain.symbol)}$estFiatStr", fontFamily = JetBrainsMonoFontFamily, color = HimexCyan)
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Session Earned", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                            Text("${formatCoinAmountCompact(sessionEarnedCoin)} ${chain.symbol}", fontFamily = JetBrainsMonoFontFamily, color = RewardAmber)
+                            val fEarned = if (sessionEarnedFiat != null) " (${formatFiatAmount(sessionEarnedFiat, fiatCurrency)})" else ""
+                            Text("${formatCoinAmountCompact(sessionEarnedCoin)} ${chain.symbol}$fEarned", fontFamily = JetBrainsMonoFontFamily, color = RewardAmber)
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Unpaid / Pending", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)

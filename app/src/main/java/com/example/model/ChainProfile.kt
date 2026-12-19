@@ -234,10 +234,29 @@ object BuiltInChains {
     )
 }
 
+enum class FiatCurrency(val code: String, val symbol: String, val displayName: String) {
+    BDT("BDT", "৳", "Taka (BDT)"),
+    INR("INR", "₹", "Rupee (INR)"),
+    USD("USD", "$", "USD ($)")
+}
+
+data class CoinFiatPrice(
+    val bdt: Double? = null,
+    val inr: Double? = null,
+    val usd: Double? = null
+) {
+    fun rateFor(currency: FiatCurrency): Double? = when (currency) {
+        FiatCurrency.BDT -> bdt
+        FiatCurrency.INR -> inr
+        FiatCurrency.USD -> usd
+    }?.takeIf { it.isFinite() && it > 0.0 }
+}
+
 enum class MiningStatus(val label: String) {
     IDLE("STANDBY"),
     CONNECTING("SYNCING POOL"),
     MINING("MINING ACTIVE"),
+    RECONNECTING("WAITING FOR NET"),
     PAUSED_POOL("POOL PAUSED"),
     ERROR("NODE ERROR")
 }
@@ -281,6 +300,10 @@ data class ChainProbeResult(
 data class MiningTelemetryState(
     val status: MiningStatus = MiningStatus.IDLE,
     val isRunning: Boolean = false,
+    val isNetworkOnline: Boolean = true,
+    val reconnectAttempt: Int = 0,
+    val pendingOfflineSubmissions: Int = 0,
+    val cachedWorkActive: Boolean = false,
     val currentHashrateHs: Double = 0.0,
     val averageHashrateHs: Double = 0.0,
     val peakHashrateHs: Double = 0.0,
@@ -302,6 +325,12 @@ data class MiningTelemetryState(
     val chainCoinPerSecMap: Map<String, Double> = emptyMap(),
     val chainEarnedMap: Map<String, Double> = emptyMap(),
     val lastCoinRateUpdateMs: Long = 0L,
+    val coinPriceInSelectedFiat: Double? = null,
+    val liveFiatPerSec: Double? = null,
+    val estFiatPerSec: Double? = null,
+    val sessionEarnedFiat: Double? = null,
+    val priceLastUpdatedMs: Long = 0L,
+    val coinPricesMap: Map<String, CoinFiatPrice> = emptyMap(),
     val threadHashratesHs: List<Double> = emptyList(),
     val hashrateHistory: List<HashrateSample> = emptyList()
 )

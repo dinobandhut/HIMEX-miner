@@ -12,6 +12,9 @@
     <string name="wallet_address_hint">Enter your 42-char EVM 0x address</string>
     <string name="claim_mode_auto">Auto Payout</string>
     <string name="live_coin_per_sec">Live Claim / sec</string>
+    <string name="live_fiat_per_sec">Live Reward / sec</string>
+    <string name="waiting_for_network">Waiting for Internet — Auto-Resume Ready</string>
+    <string name="background_protection">Background Run &amp; Battery</string>
     <string name="compulsory_badge">COMPULSORY NATIVE</string>
     <string name="notification_channel_name">Node Mining Telemetry</string>
     <string name="notification_channel_desc">Displays active multi-chain PoW node mining status and hashrate</string>
